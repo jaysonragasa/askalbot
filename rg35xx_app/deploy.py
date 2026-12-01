@@ -1,6 +1,7 @@
+import socket
 import paramiko
 
-HOST = "192.168.137.17"
+CANDIDATE_HOSTS = ["192.168.1.57", "192.168.137.17", "192.168.137.238"]
 USER = "root"
 PASS = "root"
 
@@ -8,10 +9,26 @@ INPUT_TESTER_DIR = "/mnt/mmc/MUOS/application/Input Tester"
 ASKAL_CTRL_DIR = "/mnt/mmc/MUOS/application/AskalBot Controller"
 
 
+def pick_host():
+    for h in CANDIDATE_HOSTS:
+        s = socket.socket()
+        s.settimeout(1.5)
+        try:
+            s.connect((h, 22))
+            print(f"[*] Found RG35XX H SSH at {h}:22")
+            return h
+        except Exception:
+            pass
+        finally:
+            s.close()
+    raise RuntimeError(f"Could not reach RG35XX H SSH on any of: {CANDIDATE_HOSTS}")
+
+
 def main():
+    host = pick_host()
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(HOST, username=USER, password=PASS, timeout=10)
+    ssh.connect(host, username=USER, password=PASS, timeout=10)
 
     ssh.exec_command(f'mkdir -p "{INPUT_TESTER_DIR}" "{ASKAL_CTRL_DIR}"')[1].read()
     ssh.exec_command('killall -9 python3 2>/dev/null || true')[1].read()

@@ -172,18 +172,35 @@ float initX = 15.0f;
 float initY = L_COXA;   // 26.53mm = 90 deg neutral Coxa
 float initZ = -95.0f;   // Standing height within [0..180] deg horn travel from 3 o'clock zero
 
-// Sleep Pose coordinates (legs folded gently toward the 90-deg L-shape zero pose)
-const float sleepX = 30.0f;
-const float sleepZ = -65.0f;
+// Sleep Pose direct servo target angles (90 deg = ZERO reference)
+// - sleepFemurDeg = 145 deg: keeps Femur tucked nicely while clearing the Tibia horn safely
+// - sleepTibiaDeg = 25 deg : rotates Tibia horn 20 deg further CW toward 3 o'clock (zero 4-bar bind)
+const float sleepCoxaDeg  = 90.0f;
+const float sleepFemurDeg = 145.0f;
+const float sleepTibiaDeg = 45.0f;
 
-// Split Travel Speeds:
+// Split Travel Speeds & Easing:
 // - servoSpeedDegPerSec: Forward/Backward ground-push (Stance) speed
 // - swingSpeedDegPerSec: Fast foot lift & arch (Swing) recovery speed for quick balance
-// - trotSwingDuty: Fraction of trot cycle spent arching in the air (0.20..0.50; <0.50 adds 4-foot ground overlap)
+// - trotSwingDuty: Max fraction of trot cycle spent arching in the air (0.20..0.50; <0.50 adds 4-foot ground overlap)
+// - swingTimeMs: Fixed real-world air time (ms) from lift-off to touchdown — stays constant even at low throttle!
+// - swingCurve: 0=Linear (Off), 1=Smoothstep, 2=Sine In-Out, 3=Quintic (Snap), 4=Cycloid (MIT/Spot)
+// - inputEase: Joystick & attitude smoothing (0.0 = instant/off .. 1.0 = ultra-smooth ramp)
 float servoSpeedDegPerSec = 300.0f;
 float swingSpeedDegPerSec = 450.0f;
 float trotSwingDuty       = 0.35f;
-bool legInSwing[4]        = {false, false, false, false};
+float swingTimeMs         = 200.0f;
+int   swingCurve          = 1;
+float inputEase           = 0.45f;
+bool  legInSwing[4]       = {false, false, false, false};
+bool  gaitCurrentlyWalking = false;
+
+// Smoothed runtime joystick/attitude values (for input easing)
+float smoothFwd    = 0.0f;
+float smoothTurn   = 0.0f;
+float smoothStrafe = 0.0f;
+float smoothPitch  = 0.0f;
+float smoothRoll   = 0.0f;
 
 // Walk Gait Parameters
 float walkStepHeight   = 20.0f; // mm foot lift height
@@ -208,13 +225,18 @@ void touchControllerHeartbeat() {
 }
 
 void triggerEmergencyStopToStand() {
-    joyFwd      = 0.0f;
-    joyTurn     = 0.0f;
-    joyStrafe   = 0.0f;
-    joyPitch    = 0.0f;
-    joyRoll     = 0.0f;
-    stepInPlace = false;
-    currentMode = MODE_STAND;
+    joyFwd       = 0.0f;
+    joyTurn      = 0.0f;
+    joyStrafe    = 0.0f;
+    joyPitch     = 0.0f;
+    joyRoll      = 0.0f;
+    smoothFwd    = 0.0f;
+    smoothTurn   = 0.0f;
+    smoothStrafe = 0.0f;
+    smoothPitch  = 0.0f;
+    smoothRoll   = 0.0f;
+    stepInPlace  = false;
+    currentMode  = MODE_STAND;
 }
 
 // Fixed 50Hz Kinematics & Servo Control Timing
@@ -274,6 +296,9 @@ void loadSavedConfig() {
     servoSpeedDegPerSec = prefs.getFloat("srvSpeed", servoSpeedDegPerSec);
     swingSpeedDegPerSec = prefs.getFloat("swgSpeed", swingSpeedDegPerSec);
     trotSwingDuty       = prefs.getFloat("swgDuty", trotSwingDuty);
+    swingTimeMs         = prefs.getFloat("swgTimeMs", swingTimeMs);
+    swingCurve          = prefs.getInt("swgCurve", swingCurve);
+    inputEase           = prefs.getFloat("inEase", inputEase);
     walkStepHeight = prefs.getFloat("stepH", walkStepHeight);
     walkStrideLength = prefs.getFloat("stride", walkStrideLength);
 
@@ -312,6 +337,9 @@ void savePoseToNVS() {
     prefs.putFloat("srvSpeed", servoSpeedDegPerSec);
     prefs.putFloat("swgSpeed", swingSpeedDegPerSec);
     prefs.putFloat("swgDuty", trotSwingDuty);
+    prefs.putFloat("swgTimeMs", swingTimeMs);
+    prefs.putInt("swgCurve", swingCurve);
+    prefs.putFloat("inEase", inputEase);
     prefs.putFloat("stepH", walkStepHeight);
     prefs.putFloat("stride", walkStrideLength);
     prefs.putFloat("l_coxa", L_COXA);
@@ -391,9 +419,11 @@ void stepServosWithSpeedLimit(float dtSec) {
     bool movingNow = false;
 
     for (int i = 0; i < 4; i++) {
-        // Use fast swingSpeedDegPerSec when leg is lifted & arching in the air,
-        // and controlled servoSpeedDegPerSec when pushing on the ground.
-        float effectiveSpeed = (currentMode == MODE_SLEEP)
+        // Use gentle 140 deg/s speed for SLEEP and stationary STAND transitions (smooth wake-up & posture shifts),
+        // fast swingSpeedDegPerSec when a leg is lifted in the air, and servoSpeedDegPerSec when pushing on the ground.
+        bool gentlePoseTransition = (currentMode == MODE_SLEEP) ||
+                                    ((currentMode == MODE_STAND || currentMode == MODE_TROT || currentMode == MODE_WALK) && !gaitCurrentlyWalking);
+        float effectiveSpeed = gentlePoseTransition
                                    ? fminf(servoSpeedDegPerSec, 140.0f)
                                    : (legInSwing[i] ? swingSpeedDegPerSec : servoSpeedDegPerSec);
         float maxStepDeg = effectiveSpeed * dtSec;
@@ -581,6 +611,7 @@ const float trotPhaseOffset[4] = {0.00f, 0.50f, 0.50f, 0.00f};
 void updateRobotKinematics(float dtSec) {
     // 1. Calibration Mode (Each servo follows its individual 0..180 deg test slider, default 90 deg)
     if (currentMode == MODE_CALIB) {
+        gaitCurrentlyWalking = false;
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 3; j++) {
                 servoRuntime[i][j].targetAngle = calibAngle[i][j];
@@ -589,31 +620,43 @@ void updateRobotKinematics(float dtSec) {
         return;
     }
 
-    // 2. Sleep Pose Mode
+    // 2. Sleep Pose Mode (Direct safe servo parking angles — respects each servo's offset & invert)
     if (currentMode == MODE_SLEEP) {
+        gaitCurrentlyWalking = false;
         for (int i = 0; i < 4; i++) {
             legInSwing[i] = false;
-            float c, f, t;
-            if (calculateIK(sleepX, L_COXA, sleepZ, c, f, t)) {
-                servoRuntime[i][0].targetAngle = c;
-                servoRuntime[i][1].targetAngle = f;
-                servoRuntime[i][2].targetAngle = t;
-            }
+            servoRuntime[i][0].targetAngle = sleepCoxaDeg;
+            servoRuntime[i][1].targetAngle = sleepFemurDeg;
+            servoRuntime[i][2].targetAngle = sleepTibiaDeg;
         }
         return;
     }
 
-    // 3. Compute Body Attitude Offsets from Right Joystick (Pitch & Roll)
+    // 3. Apply Optional Input & Attitude Easing (Low-Pass Exponential Ramp)
+    float easeAlpha = 1.0f - constrain(inputEase, 0.0f, 1.0f) * 0.88f;
+    smoothFwd    += (joyFwd    - smoothFwd)    * easeAlpha;
+    smoothTurn   += (joyTurn   - smoothTurn)   * easeAlpha;
+    smoothStrafe += (joyStrafe - smoothStrafe) * easeAlpha;
+    smoothPitch  += (joyPitch  - smoothPitch)  * easeAlpha;
+    smoothRoll   += (joyRoll   - smoothRoll)   * easeAlpha;
+    if (fabsf(smoothFwd)    < 0.005f && fabsf(joyFwd)    < 0.005f) smoothFwd    = 0.0f;
+    if (fabsf(smoothTurn)   < 0.005f && fabsf(joyTurn)   < 0.005f) smoothTurn   = 0.0f;
+    if (fabsf(smoothStrafe) < 0.005f && fabsf(joyStrafe) < 0.005f) smoothStrafe = 0.0f;
+    if (fabsf(smoothPitch)  < 0.005f && fabsf(joyPitch)  < 0.005f) smoothPitch  = 0.0f;
+    if (fabsf(smoothRoll)   < 0.005f && fabsf(joyRoll)   < 0.005f) smoothRoll   = 0.0f;
+
+    // Compute Body Attitude Offsets from Right Joystick (Pitch & Roll)
     // Max pitch/roll angle = +/- 15 degrees
-    float pitchRad = DegToRad(joyPitch * 15.0f);
-    float rollRad  = DegToRad(joyRoll * 15.0f);
+    float pitchRad = DegToRad(smoothPitch * 15.0f);
+    float rollRad  = DegToRad(smoothRoll * 15.0f);
 
     // Determine if a Locomotion Gait (WALK or TROT) is active
     // Moves when Left Joystick is pushed (Fwd, Turn, or Strafe) or when "March in Place" toggle is enabled
-    float moveMag = sqrtf(joyFwd * joyFwd + joyTurn * joyTurn + joyStrafe * joyStrafe);
+    float moveMag = sqrtf(smoothFwd * smoothFwd + smoothTurn * smoothTurn + smoothStrafe * smoothStrafe);
     if (moveMag > 1.0f) moveMag = 1.0f;
     bool gaitAllowed = (currentMode == MODE_TROT || currentMode == MODE_WALK || currentMode == MODE_STAND);
     bool walkingActive = gaitAllowed && ((moveMag > 0.08f) || stepInPlace);
+    gaitCurrentlyWalking = walkingActive;
 
     // Select whether we are executing TROT (2-beat diagonal, default) or WALK (4-beat crawl)
     RobotMode activeGait = (currentMode == MODE_WALK || currentMode == MODE_TROT)
@@ -621,16 +664,23 @@ void updateRobotKinematics(float dtSec) {
                                : (RobotMode)lastActiveGait;
     bool isTrot = (activeGait == MODE_TROT);
     const float *phaseOffsets = isTrot ? trotPhaseOffset : walkPhaseOffset;
-    // Trot uses configurable trotSwingDuty (default 0.35 = fast 35% arch / 65% ground push with 4-foot overlap)
-    float swingDuty = isTrot ? constrain(trotSwingDuty, 0.20f, 0.50f) : 0.25f;
+    float maxSwingDuty = isTrot ? constrain(trotSwingDuty, 0.20f, 0.50f) : 0.25f;
+    float swingDuty = maxSwingDuty;
 
-    // Advance Gait Phase, paced by configured Servo Travel Speed (MG996R ~300-400 deg/s, MG90S ~600-750 deg/s)
+    // Advance Gait Phase with Throttle-Independent Constant Air Time (swingTimeMs)
     if (walkingActive) {
-        // Scale cycle frequency by servo speed limit so gait matches physical servo capability
+        // Scale overall step cycle frequency by stance push speed and joystick throttle
         float speedFactor = constrain(servoSpeedDegPerSec / 300.0f, 0.25f, 2.5f);
         float cmdFactor = (moveMag < 0.08f && stepInPlace) ? 0.65f : constrain(moveMag, 0.25f, 1.0f);
         float baseCycleHz = isTrot ? 1.30f : 0.85f;
         float cycleHz = baseCycleHz * speedFactor * cmdFactor;
+
+        // Keep real-world air time (start -> end of arch) fixed at swingTimeMs regardless of throttle!
+        // At low throttle, cycleHz drops so swingDuty shrinks proportionally -> foot still snaps quickly
+        // through the arch and plants back down on all 4 feet instead of wobbling!
+        float swingTimeSec = constrain(swingTimeMs, 80.0f, 450.0f) / 1000.0f;
+        swingDuty = constrain(swingTimeSec * cycleHz, 0.06f, maxSwingDuty);
+
         gaitPhase += cycleHz * dtSec;
         if (gaitPhase >= 1.0f) {
             gaitPhase -= floorf(gaitPhase);
@@ -661,7 +711,7 @@ void updateRobotKinematics(float dtSec) {
         // Roll Left (joyRoll < 0) -> Left shoulders DOWN (Left legs retract up: Z less negative)
         //                         -> Right shoulders UP (Right legs extend down: Z more negative)
         float dzRoll = leftSign * (BODY_WIDTH * 0.5f) * sinf(rollRad);
-        float dyRoll = leftSign * (-joyRoll) * 6.0f;
+        float dyRoll = leftSign * (-smoothRoll) * 6.0f;
 
         legX += dxPitch;
         legY += dyRoll;
@@ -669,9 +719,9 @@ void updateRobotKinematics(float dtSec) {
 
         // --- Apply Walk / Trot Gait Trajectory (Car-Turn Radius + Lateral Strafe) ---
         if (walkingActive) {
-            float fwdCmd    = joyFwd;
-            float turnCmd   = joyTurn;
-            float strafeCmd = joyStrafe;
+            float fwdCmd    = smoothFwd;
+            float turnCmd   = smoothTurn;
+            float strafeCmd = smoothStrafe;
 
             // 1. Longitudinal Stride (Car-like turning radius R when moving fwd/back, or pivot when parked)
             //    When turning right (turnCmd > 0): Left=Outer (full stride), Right=Inner (scaled by 1 - |turnCmd|)
@@ -706,9 +756,31 @@ void updateRobotKinematics(float dtSec) {
             if (legPhase < swingDuty) {
                 legInSwing[i] = true;
                 float s = legPhase / swingDuty; // [0.0 .. 1.0]
-                gaitX = -halfStrideX + (2.0f * halfStrideX) * s;
-                gaitY = -halfStrideY + (2.0f * halfStrideY) * s;
-                gaitZ = walkStepHeight * sinf(s * (float)M_PI);
+                float sHoriz = s;
+                float zArch  = sinf(s * (float)M_PI);
+
+                if (swingCurve == 1) {
+                    // Smoothstep (Zero velocity at lift-off & touchdown)
+                    sHoriz = s * s * (3.0f - 2.0f * s);
+                    zArch  = zArch * zArch;
+                } else if (swingCurve == 2) {
+                    // Sine Ease-In-Out
+                    sHoriz = 0.5f - 0.5f * cosf(s * (float)M_PI);
+                    zArch  = powf(fmaxf(0.0f, zArch), 1.5f);
+                } else if (swingCurve == 3) {
+                    // Quintic (Ultra-soft landing + rapid mid-air snap)
+                    sHoriz = s * s * s * (s * (s * 6.0f - 15.0f) + 10.0f);
+                    zArch  = zArch * zArch * zArch;
+                } else if (swingCurve == 4) {
+                    // Cycloid (Classic Spot / MIT Cheetah foot trajectory)
+                    float twoPiS = 2.0f * (float)M_PI * s;
+                    sHoriz = s - sinf(twoPiS) / (2.0f * (float)M_PI);
+                    zArch  = 0.5f * (1.0f - cosf(twoPiS));
+                }
+
+                gaitX = -halfStrideX + (2.0f * halfStrideX) * sHoriz;
+                gaitY = -halfStrideY + (2.0f * halfStrideY) * sHoriz;
+                gaitZ = walkStepHeight * zArch;
             } else {
                 legInSwing[i] = false;
                 float s = (legPhase - swingDuty) / (1.0f - swingDuty); // [0.0 .. 1.0]
@@ -858,6 +930,10 @@ void setupWebServer() {
         json += "\"servoSpeed\":" + String(servoSpeedDegPerSec, 0) + ",";
         json += "\"swingSpeed\":" + String(swingSpeedDegPerSec, 0) + ",";
         json += "\"swingDuty\":" + String(trotSwingDuty, 2) + ",";
+        json += "\"swingTimeMs\":" + String(swingTimeMs, 0) + ",";
+        json += "\"swingCurve\":" + String(swingCurve) + ",";
+        json += "\"swingEasing\":" + String(swingCurve > 0 ? "true" : "false") + ",";
+        json += "\"inputEase\":" + String(inputEase, 2) + ",";
         json += "\"stepHeight\":" + String(walkStepHeight, 0) + ",";
         json += "\"strideLength\":" + String(walkStrideLength, 0) + ",";
         json += "\"linkage\":{";
@@ -953,10 +1029,14 @@ void setupWebServer() {
         if (server.hasArg("x"))          initX = constrain(server.arg("x").toFloat(), -50.0f, 50.0f);
         if (server.hasArg("y"))          initY = constrain(server.arg("y").toFloat(), 5.0f, 55.0f);
         if (server.hasArg("z"))          initZ = constrain(server.arg("z").toFloat(), -135.0f, -45.0f);
-        if (server.hasArg("speed"))      servoSpeedDegPerSec = constrain(server.arg("speed").toFloat(), 40.0f, 800.0f);
-        if (server.hasArg("swingSpeed")) swingSpeedDegPerSec = constrain(server.arg("swingSpeed").toFloat(), 60.0f, 800.0f);
-        if (server.hasArg("swingDuty"))  trotSwingDuty = constrain(server.arg("swingDuty").toFloat(), 0.20f, 0.50f);
-        if (server.hasArg("stepH"))      walkStepHeight = constrain(server.arg("stepH").toFloat(), 5.0f, 35.0f);
+        if (server.hasArg("speed"))       servoSpeedDegPerSec = constrain(server.arg("speed").toFloat(), 40.0f, 800.0f);
+        if (server.hasArg("swingSpeed"))  swingSpeedDegPerSec = constrain(server.arg("swingSpeed").toFloat(), 60.0f, 800.0f);
+        if (server.hasArg("swingDuty"))   trotSwingDuty = constrain(server.arg("swingDuty").toFloat(), 0.20f, 0.50f);
+        if (server.hasArg("swingTimeMs")) swingTimeMs = constrain(server.arg("swingTimeMs").toFloat(), 80.0f, 450.0f);
+        if (server.hasArg("swingCurve"))  swingCurve = constrain(server.arg("swingCurve").toInt(), 0, 4);
+        else if (server.hasArg("swingEasing")) swingCurve = (server.arg("swingEasing").toInt() != 0) ? 1 : 0;
+        if (server.hasArg("inputEase"))   inputEase = constrain(server.arg("inputEase").toFloat(), 0.0f, 1.0f);
+        if (server.hasArg("stepH"))       walkStepHeight = constrain(server.arg("stepH").toFloat(), 5.0f, 35.0f);
         if (server.hasArg("stride"))     walkStrideLength = constrain(server.arg("stride").toFloat(), 5.0f, 50.0f);
         // If adjusting pose while in SLEEP or CALIB, switch to STAND so the leg follows the IK live
         if (currentMode == MODE_SLEEP || currentMode == MODE_CALIB) {

@@ -289,6 +289,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <button class="tab-btn active" onclick="switchPage('control', this)">Controller &amp; Pose</button>
     <button class="tab-btn" onclick="switchPage('calibration', this)">Servo Calibration (90&deg; Zero)</button>
     <button class="tab-btn" onclick="switchPage('linkage', this)">4-Bar Linkage</button>
+    <button class="tab-btn" onclick="switchPage('easing', this)">Easing &amp; Graph</button>
   </div>
 </header>
 
@@ -403,7 +404,15 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
         <div class="slider-row">
           <div class="slider-header">
-            <span>Trot Arch Time Ratio (&lt;50% = 4-Foot Overlap)</span>
+            <span>Fixed Air Time (Constant — Ignores Throttle)</span>
+            <span class="slider-val"><span id="valSwingTimeMs">200</span> ms</span>
+          </div>
+          <input type="range" id="rngSwingTimeMs" min="80" max="450" step="10" value="200" oninput="updatePoseSliders()">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-header">
+            <span>Max Trot Arch Ratio (&lt;50% = 4-Foot Overlap)</span>
             <span class="slider-val"><span id="valSwingDuty">35</span>% Air / <span id="valStanceDuty">65</span>% Ground</span>
           </div>
           <input type="range" id="rngSwingDuty" min="20" max="50" step="1" value="35" oninput="updatePoseSliders()">
@@ -501,6 +510,51 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
   </div>
+
+  <!-- ==================== PAGE 4: EASING CURVES & LIVE GRAPH ==================== -->
+  <div id="page-easing" class="page">
+    <div class="card">
+      <div class="card-title">
+        <span>Foot Arch &amp; Input Easing Curves (Live Animated Graph)</span>
+        <button class="btn success" style="padding:6px 12px;font-size:0.8rem;" onclick="savePoseConfig()">Save Easing to Flash</button>
+      </div>
+      <div class="card-sub">
+        Select how the foot accelerates on lift-off and softens on touchdown (top graph with live moving foot dot paced at your Fixed Air Time), and how smoothly joystick/tilt inputs ramp (bottom graph).
+      </div>
+      <div class="control-grid" style="align-items:start;">
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+          <canvas id="easingCanvas" width="460" height="340" style="width:100%;max-width:460px;background:#0b101b;border:1px solid var(--border);border-radius:10px;"></canvas>
+          <div id="easingReadout" class="joy-readout" style="width:100%;text-align:center;">Curve: Smoothstep | Air Time: 200 ms</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="slider-row">
+            <div class="slider-header"><span>Swing Arch Easing Curve</span><span class="slider-val" id="valSwingCurveName">Smoothstep</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+              <button class="btn" id="btnCurve0" onclick="selectSwingCurve(0)">0: Linear (Off)</button>
+              <button class="btn active-mode" id="btnCurve1" onclick="selectSwingCurve(1)">1: Smoothstep</button>
+              <button class="btn" id="btnCurve2" onclick="selectSwingCurve(2)">2: Sine In-Out</button>
+              <button class="btn" id="btnCurve3" onclick="selectSwingCurve(3)">3: Quintic (Snap)</button>
+              <button class="btn" id="btnCurve4" style="grid-column:span 2;" onclick="selectSwingCurve(4)">4: Cycloid (Spot / MIT Cheetah)</button>
+            </div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <span>Joystick &amp; Tilt Easing Smoothness</span>
+              <span class="slider-val"><span id="valInputEase">45</span>%</span>
+            </div>
+            <input type="range" id="rngInputEase" min="0" max="100" step="5" value="45" oninput="updatePoseSliders()">
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <span>Fixed Air Time Preview (Linked to Speed)</span>
+              <span class="slider-val"><span id="valSwingTimeMsEase">200</span> ms</span>
+            </div>
+            <input type="range" id="rngSwingTimeMsEase" min="80" max="450" step="10" value="200" oninput="syncAirTimeFromEase()">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </main>
 
 <script>
@@ -517,6 +571,9 @@ let joyLeft = { x: 0, y: 0 };
 let joyRight = { x: 0, y: 0 };
 let controlTimer = null;
 
+let swingCurveIdx = 1;
+const curveNames = ["Linear (Off)", "Smoothstep", "Sine In-Out", "Quintic (Snap)", "Cycloid (Spot)"];
+
 function switchPage(pageId, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -526,8 +583,117 @@ function switchPage(pageId, btn) {
     setMode('CALIB');
   } else if (pageId === 'linkage') {
     drawLinkageDiagram();
+  } else if (pageId === 'easing') {
+    drawEasingGraph();
   }
 }
+
+function evalSwingCurve(curve, s) {
+  let sx = s, sz = Math.sin(s * Math.PI);
+  if (curve === 1) { sx = s * s * (3 - 2 * s); sz = sz * sz; }
+  else if (curve === 2) { sx = 0.5 - 0.5 * Math.cos(s * Math.PI); sz = Math.pow(Math.max(0, sz), 1.5); }
+  else if (curve === 3) { sx = s * s * s * (s * (s * 6 - 15) + 10); sz = sz * sz * sz; }
+  else if (curve === 4) { const t = 2 * Math.PI * s; sx = s - Math.sin(t) / (2 * Math.PI); sz = 0.5 * (1 - Math.cos(t)); }
+  return { sx, sz };
+}
+
+function selectSwingCurve(idx) {
+  swingCurveIdx = idx;
+  for (let i = 0; i < 5; i++) {
+    const b = document.getElementById('btnCurve' + i);
+    if (b) b.classList.toggle('active-mode', i === idx);
+  }
+  const lbl = document.getElementById('valSwingCurveName');
+  if (lbl) lbl.textContent = curveNames[idx] || 'Smoothstep';
+  updatePoseSliders();
+  drawEasingGraph();
+}
+
+function syncAirTimeFromEase() {
+  const v = document.getElementById('rngSwingTimeMsEase').value;
+  document.getElementById('rngSwingTimeMs').value = v;
+  updatePoseSliders();
+}
+
+function drawEasingGraph() {
+  const c = document.getElementById('easingCanvas');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const airMs = parseFloat(document.getElementById('rngSwingTimeMs').value) || 200;
+  const easePct = parseFloat(document.getElementById('rngInputEase').value) || 0;
+  const alpha = 1.0 - (easePct / 100.0) * 0.88;
+
+  // Top Plot: Foot Arch X(s) and Z(s) (y=18..162)
+  const gx = 36, gw = W - 52, gy1 = 24, gh1 = 132;
+  ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+  ctx.strokeRect(gx, gy1, gw, gh1);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '11px monospace';
+  ctx.fillText('1. FOOT SWING ARCH: X Progress (Cyan) & Z Lift (Green)', gx, 15);
+
+  // Plot X(s) and Z(s)
+  ctx.beginPath(); ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
+  for (let i = 0; i <= 80; i++) {
+    const s = i / 80;
+    const { sx } = evalSwingCurve(swingCurveIdx, s);
+    const px = gx + s * gw, py = gy1 + gh1 - sx * (gh1 - 10) - 5;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  ctx.beginPath(); ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2.5;
+  for (let i = 0; i <= 80; i++) {
+    const s = i / 80;
+    const { sz } = evalSwingCurve(swingCurveIdx, s);
+    const px = gx + s * gw, py = gy1 + gh1 - sz * (gh1 - 10) - 5;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Animated Foot Dot tracing real airMs duration (with 350ms ground pause)
+  const cycleMs = airMs + 350;
+  const tMs = performance.now() % cycleMs;
+  const sAnim = Math.min(1.0, tMs / airMs);
+  const { sx: ax, sz: az } = evalSwingCurve(swingCurveIdx, sAnim);
+  const dotX = gx + ax * gw;
+  const dotY = gy1 + gh1 - az * (gh1 - 10) - 5;
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath(); ctx.arc(dotX, dotY, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // Bottom Plot: Joystick Step Response 0->100% over 500ms (y=192..324)
+  const gy2 = 194, gh2 = 128;
+  ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+  ctx.strokeRect(gx, gy2, gw, gh2);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '11px monospace';
+  ctx.fillText(`2. JOYSTICK STEP RESPONSE (0 -> 100% over 500ms | Smooth: ${easePct}%)`, gx, 185);
+
+  // Target step line
+  ctx.strokeStyle = '#475569'; ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(gx, gy2 + 12); ctx.lineTo(gx + gw, gy2 + 12); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Smoothed curve at 50Hz (25 ticks = 500ms)
+  ctx.beginPath(); ctx.strokeStyle = '#a855f7'; ctx.lineWidth = 2.5;
+  let val = 0, rise95Ms = 20;
+  for (let k = 0; k <= 25; k++) {
+    const px = gx + (k / 25) * gw;
+    const py = gy2 + gh2 - val * (gh2 - 18) - 6;
+    if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    if (val < 0.95) rise95Ms = (k + 1) * 20;
+    val += (1.0 - val) * alpha;
+  }
+  ctx.stroke();
+
+  const rd = document.getElementById('easingReadout');
+  if (rd) rd.textContent = `Curve: ${curveNames[swingCurveIdx]} | Air Time: ${airMs}ms | 95% Ramp: ~${easePct === 0 ? 20 : rise95Ms}ms`;
+}
+setInterval(() => {
+  const ep = document.getElementById('page-easing');
+  if (ep && ep.classList.contains('active')) drawEasingGraph();
+}, 33);
 
 function resetAllTestAnglesTo90() {
   calibData.forEach((leg, legIdx) => {
@@ -665,8 +831,11 @@ function updatePoseSliders() {
   const z = document.getElementById('rngInitZ').value;
   const spd = document.getElementById('rngServoSpeed').value;
   const swgSpd = document.getElementById('rngSwingSpeed').value;
+  const swgTimeMs = document.getElementById('rngSwingTimeMs').value;
   const swgDutyPct = parseInt(document.getElementById('rngSwingDuty').value) || 35;
   const swgDuty = (swgDutyPct / 100.0).toFixed(2);
+  const inEasePct = parseInt(document.getElementById('rngInputEase').value) || 0;
+  const inEase = (inEasePct / 100.0).toFixed(2);
   const sh = document.getElementById('rngStepHeight').value;
   const sl = document.getElementById('rngStrideLength').value;
 
@@ -675,16 +844,25 @@ function updatePoseSliders() {
   document.getElementById('valInitZ').textContent = (+z).toFixed(1);
   document.getElementById('valServoSpeed').textContent = spd;
   document.getElementById('valSwingSpeed').textContent = swgSpd;
+  document.getElementById('valSwingTimeMs').textContent = swgTimeMs;
+  const easeTimeEl = document.getElementById('rngSwingTimeMsEase');
+  if (easeTimeEl) easeTimeEl.value = swgTimeMs;
+  const easeTimeVal = document.getElementById('valSwingTimeMsEase');
+  if (easeTimeVal) easeTimeVal.textContent = swgTimeMs;
   document.getElementById('valSwingDuty').textContent = swgDutyPct;
   document.getElementById('valStanceDuty').textContent = (100 - swgDutyPct);
+  document.getElementById('valInputEase').textContent = inEasePct;
   document.getElementById('valStepHeight').textContent = sh;
   document.getElementById('valStrideLength').textContent = sl;
   drawLinkageDiagram();
+  drawEasingGraph();
 
   clearTimeout(poseTimer);
   poseTimer = setTimeout(() => {
     const q = new URLSearchParams({
-      x, y, z, speed: spd, swingSpeed: swgSpd, swingDuty: swgDuty, stepH: sh, stride: sl, save: 0
+      x, y, z, speed: spd, swingSpeed: swgSpd, swingTimeMs: swgTimeMs,
+      swingDuty: swgDuty, swingCurve: swingCurveIdx, inputEase: inEase,
+      stepH: sh, stride: sl, save: 0
     });
     fetch('/api/pose?' + q.toString(), { method: 'POST' }).catch(() => {});
   }, 50);
@@ -702,14 +880,18 @@ function savePoseConfig() {
   const z = document.getElementById('rngInitZ').value;
   const spd = document.getElementById('rngServoSpeed').value;
   const swgSpd = document.getElementById('rngSwingSpeed').value;
+  const swgTimeMs = document.getElementById('rngSwingTimeMs').value;
   const swgDuty = ((parseInt(document.getElementById('rngSwingDuty').value) || 35) / 100.0).toFixed(2);
+  const inEase = ((parseInt(document.getElementById('rngInputEase').value) || 0) / 100.0).toFixed(2);
   const sh = document.getElementById('rngStepHeight').value;
   const sl = document.getElementById('rngStrideLength').value;
   const q = new URLSearchParams({
-    x, y, z, speed: spd, swingSpeed: swgSpd, swingDuty: swgDuty, stepH: sh, stride: sl, save: 1
+    x, y, z, speed: spd, swingSpeed: swgSpd, swingTimeMs: swgTimeMs,
+    swingDuty: swgDuty, swingCurve: swingCurveIdx, inputEase: inEase,
+    stepH: sh, stride: sl, save: 1
   });
   fetch('/api/pose?' + q.toString(), { method: 'POST' })
-    .then(() => alert('Initial Stand Pose & Split Speeds saved to Flash!'))
+    .then(() => alert('Pose, Speed, Air Time & Easing saved to Flash!'))
     .catch(() => {});
 }
 
@@ -1050,8 +1232,24 @@ function fetchInitialConfig() {
       document.getElementById('rngInitZ').value = d.initZ;
       document.getElementById('rngServoSpeed').value = d.servoSpeed;
       if (d.swingSpeed !== undefined) document.getElementById('rngSwingSpeed').value = d.swingSpeed;
+      const airMs = d.swingTimeMs !== undefined ? Math.round(d.swingTimeMs) : 200;
+      document.getElementById('rngSwingTimeMs').value = airMs;
+      const easeTimeEl = document.getElementById('rngSwingTimeMsEase');
+      if (easeTimeEl) easeTimeEl.value = airMs;
+      const easeTimeVal = document.getElementById('valSwingTimeMsEase');
+      if (easeTimeVal) easeTimeVal.textContent = airMs;
       const dutyPct = d.swingDuty !== undefined ? Math.round(d.swingDuty * 100) : 35;
       document.getElementById('rngSwingDuty').value = dutyPct;
+      const easePct = d.inputEase !== undefined ? Math.round(d.inputEase * 100) : 45;
+      document.getElementById('rngInputEase').value = easePct;
+      swingCurveIdx = d.swingCurve !== undefined ? parseInt(d.swingCurve) : 1;
+      for (let i = 0; i < 5; i++) {
+        const b = document.getElementById('btnCurve' + i);
+        if (b) b.classList.toggle('active-mode', i === swingCurveIdx);
+      }
+      const cLbl = document.getElementById('valSwingCurveName');
+      if (cLbl) cLbl.textContent = curveNames[swingCurveIdx] || 'Smoothstep';
+      drawEasingGraph();
       document.getElementById('rngStepHeight').value = d.stepHeight;
       document.getElementById('rngStrideLength').value = d.strideLength;
 
@@ -1060,8 +1258,10 @@ function fetchInitialConfig() {
       document.getElementById('valInitZ').textContent = (+d.initZ).toFixed(1);
       document.getElementById('valServoSpeed').textContent = d.servoSpeed;
       document.getElementById('valSwingSpeed').textContent = d.swingSpeed !== undefined ? d.swingSpeed : 450;
+      document.getElementById('valSwingTimeMs').textContent = airMs;
       document.getElementById('valSwingDuty').textContent = dutyPct;
       document.getElementById('valStanceDuty').textContent = 100 - dutyPct;
+      document.getElementById('valInputEase').textContent = easePct;
       document.getElementById('valStepHeight').textContent = d.stepHeight;
       document.getElementById('valStrideLength').textContent = d.strideLength;
 

@@ -198,7 +198,10 @@ class RobotClient:
         self.init_z = -95.0
         self.servo_speed = 300.0   # Stance / forward-back push speed (deg/s)
         self.swing_speed = 450.0   # Fast foot lift & arch recovery speed (deg/s)
-        self.swing_duty = 0.35     # Trot arch fraction (0.20..0.50; <0.50 = 4-foot overlap)
+        self.swing_duty = 0.35     # Max trot arch fraction (0.20..0.50; <0.50 = 4-foot overlap)
+        self.swing_time_ms = 200.0 # Constant air time (ms) from lift-off to touchdown (ignores throttle)
+        self.swing_curve = 1       # 0=Linear, 1=Smoothstep, 2=Sine, 3=Quintic, 4=Cycloid
+        self.input_ease = 0.45     # Joystick & tilt ramp smoothing (0.0..1.0)
         self.step_height = 20.0
         self.stride_length = 28.0
 
@@ -364,6 +367,9 @@ class RobotClient:
             self.servo_speed = float(data.get("servoSpeed", self.servo_speed))
             self.swing_speed = float(data.get("swingSpeed", self.swing_speed))
             self.swing_duty = float(data.get("swingDuty", self.swing_duty))
+            self.swing_time_ms = float(data.get("swingTimeMs", self.swing_time_ms))
+            self.swing_curve = int(data.get("swingCurve", self.swing_curve))
+            self.input_ease = float(data.get("inputEase", self.input_ease))
             self.step_height = float(data.get("stepHeight", self.step_height))
             self.stride_length = float(data.get("strideLength", self.stride_length))
             lnk = data.get("linkage")
@@ -481,6 +487,9 @@ class RobotClient:
                 "speed": round(self.servo_speed, 0),
                 "swingSpeed": round(self.swing_speed, 0),
                 "swingDuty": round(self.swing_duty, 2),
+                "swingTimeMs": round(self.swing_time_ms, 0),
+                "swingCurve": int(self.swing_curve),
+                "inputEase": round(self.input_ease, 2),
                 "stepH": round(self.step_height, 0),
                 "stride": round(self.stride_length, 0),
                 "save": 1 if save else 0,
@@ -624,15 +633,25 @@ class AskalBotControllerApp:
     PAGE_MAIN = 0
     PAGE_POSE = 1
     PAGE_SPEED = 2
-    PAGE_CALIB = 3
-    PAGE_LINKAGE = 4
+    PAGE_EASE = 3
+    PAGE_CALIB = 4
+    PAGE_LINKAGE = 5
 
     PAGE_NAMES = [
         "1. MAIN",
         "2. POSE",
         "3. SPEED",
-        "4. CALIB",
-        "5. 4-BAR",
+        "4. EASE",
+        "5. CALIB",
+        "6. 4-BAR",
+    ]
+
+    CURVE_NAMES = [
+        "0: LINEAR (Off)",
+        "1: SMOOTHSTEP",
+        "2: SINE IN-OUT",
+        "3: QUINTIC (Snap)",
+        "4: CYCLOID (Spot)",
     ]
 
     def __init__(self):
@@ -705,7 +724,8 @@ class AskalBotControllerApp:
 
         # D-Pad focus indices on settings pages
         self.pose_focus_idx = 0     # 0..4 sliders, 5=Reset, 6=Save
-        self.speed_focus_idx = 0    # 0=Stance, 1=Swing, 2=Duty, 3..6=Presets
+        self.speed_focus_idx = 0    # 0=Stance, 1=Swing, 2=AirTime, 3=MaxDuty
+        self.ease_focus_idx = 0     # 0..4 curves, 5=InputEase, 6=AirTime
         self.calib_leg_idx = 0      # 0=FL, 1=FR, 2=RL, 3=RR
         self.calib_focus_idx = 0    # 0..5 across the 3 joints
         self.linkage_focus_idx = 0  # 0..7 sliders, 8=Reset, 9=Save
@@ -1127,7 +1147,7 @@ class AskalBotControllerApp:
 
         elif self.current_page == self.PAGE_SPEED:
             if dpad_ready and dy != 0:
-                self.speed_focus_idx = (self.speed_focus_idx + dy) % 7
+                self.speed_focus_idx = (self.speed_focus_idx + dy) % 4
                 self.last_dpad_time = now
             elif dpad_ready and dx != 0:
                 if self.speed_focus_idx == 0:
@@ -1135,9 +1155,22 @@ class AskalBotControllerApp:
                 elif self.speed_focus_idx == 1:
                     self.set_swing_speed(self.robot.swing_speed + dx * 15.0)
                 elif self.speed_focus_idx == 2:
+                    self.set_swing_time_ms(self.robot.swing_time_ms + dx * 10.0)
+                elif self.speed_focus_idx == 3:
                     self.set_swing_duty(self.robot.swing_duty + dx * 0.02)
-                else:
-                    self.speed_focus_idx = max(3, min(6, self.speed_focus_idx + dx))
+                self.last_dpad_time = now
+
+        elif self.current_page == self.PAGE_EASE:
+            if dpad_ready and dy != 0:
+                self.ease_focus_idx = (self.ease_focus_idx + dy) % 7
+                self.last_dpad_time = now
+            elif dpad_ready and dx != 0:
+                if self.ease_focus_idx < 5:
+                    self.set_swing_curve((self.robot.swing_curve + dx) % 5)
+                elif self.ease_focus_idx == 5:
+                    self.set_input_ease(self.robot.input_ease + dx * 0.05)
+                elif self.ease_focus_idx == 6:
+                    self.set_swing_time_ms(self.robot.swing_time_ms + dx * 10.0)
                 self.last_dpad_time = now
 
         elif self.current_page == self.PAGE_CALIB:
@@ -1190,6 +1223,41 @@ class AskalBotControllerApp:
         with self.robot.lock:
             self.robot.swing_duty = round(max(0.20, min(0.50, new_duty)), 2)
         self.robot.queue_pose_update(save=False)
+
+    def set_swing_time_ms(self, new_ms):
+        with self.robot.lock:
+            self.robot.swing_time_ms = round(max(80.0, min(450.0, round(new_ms / 5.0) * 5.0)), 0)
+        self.robot.queue_pose_update(save=False)
+
+    def set_input_ease(self, new_ease):
+        with self.robot.lock:
+            self.robot.input_ease = round(max(0.0, min(1.0, new_ease)), 2)
+        self.robot.queue_pose_update(save=False)
+
+    def set_swing_curve(self, curve_idx):
+        idx = max(0, min(4, int(curve_idx)))
+        with self.robot.lock:
+            self.robot.swing_curve = idx
+        self.robot.queue_pose_update(save=False)
+        self.show_toast(f"Swing Curve: {self.CURVE_NAMES[idx]}")
+
+    def eval_swing_curve(self, curve, s):
+        sx = s
+        sz = math.sin(s * math.pi)
+        if curve == 1:
+            sx = s * s * (3.0 - 2.0 * s)
+            sz = sz * sz
+        elif curve == 2:
+            sx = 0.5 - 0.5 * math.cos(s * math.pi)
+            sz = max(0.0, sz) ** 1.5
+        elif curve == 3:
+            sx = s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
+            sz = sz * sz * sz
+        elif curve == 4:
+            t = 2.0 * math.pi * s
+            sx = s - math.sin(t) / (2.0 * math.pi)
+            sz = 0.5 * (1.0 - math.cos(t))
+        return sx, sz
 
     def set_linkage_param(self, key, val, min_v, max_v, decimals=1):
         with self.robot.lock:
@@ -1597,130 +1665,216 @@ class AskalBotControllerApp:
         self.show_toast("Stand Pose Saved to ESP32 NVS Flash!")
 
     # -------------------------------------------------------------------------
-    # Page 3: SPLIT TRAVEL SPEED (STANCE PUSH vs FAST SWING ARCH)
+    # Page 3: SPLIT TRAVEL SPEED & CONSTANT AIR TIME
     # -------------------------------------------------------------------------
     def draw_speed_page(self):
-        self.fill_rect(14, 70, SCREEN_W - 28, 26, 36, 28, 16)
-        self.draw_rect(14, 70, SCREEN_W - 28, 26, 255, 171, 0)
-        self.render_text(
-            "ROBOT CONTROLS DISABLED — Separate Fast Arch Recovery & Ground Push Speeds",
-            SCREEN_W // 2,
-            83,
-            self.font_small,
-            255,
-            214,
-            0,
-            align="center_both",
-        )
-
         with self.robot.lock:
             stance_spd = self.robot.servo_speed
             swing_spd = self.robot.swing_speed
+            air_ms = self.robot.swing_time_ms
             duty = self.robot.swing_duty
 
         self.draw_slider_row(
-            14,
-            102,
-            SCREEN_W - 28,
-            40,
-            "Walk / Push Speed (Stance)",
-            stance_spd,
-            60.0,
-            800.0,
-            "deg/s",
-            fmt="{:.0f}",
-            focused=(self.speed_focus_idx == 0),
-            accent=(0, 229, 255),
-            on_change=self.set_servo_speed,
+            14, 72, SCREEN_W - 28, 42,
+            "Walk / Push Speed (Stance)", stance_spd, 60.0, 800.0, "deg/s", fmt="{:.0f}",
+            focused=(self.speed_focus_idx == 0), accent=(0, 229, 255), on_change=self.set_servo_speed,
         )
-
         self.draw_slider_row(
-            14,
-            148,
-            SCREEN_W - 28,
-            40,
-            "Fast Arch / Swing Speed",
-            swing_spd,
-            60.0,
-            800.0,
-            "deg/s",
-            fmt="{:.0f}",
-            focused=(self.speed_focus_idx == 1),
-            accent=(255, 171, 0),
-            on_change=self.set_swing_speed,
+            14, 120, SCREEN_W - 28, 42,
+            "Fast Arch / Swing Speed", swing_spd, 60.0, 800.0, "deg/s", fmt="{:.0f}",
+            focused=(self.speed_focus_idx == 1), accent=(255, 171, 0), on_change=self.set_swing_speed,
         )
-
         self.draw_slider_row(
-            14,
-            194,
-            SCREEN_W - 28,
-            40,
-            "Trot Arch Ratio (<50%=Overlap)",
-            duty * 100.0,
-            20.0,
-            50.0,
-            "% Air",
-            fmt="{:.0f}",
-            focused=(self.speed_focus_idx == 2),
-            accent=(0, 230, 118),
-            on_change=lambda v: self.set_swing_duty(v / 100.0),
+            14, 168, SCREEN_W - 28, 42,
+            "Fixed Air Time (Const Arch)", air_ms, 80.0, 450.0, "ms", fmt="{:.0f}",
+            focused=(self.speed_focus_idx == 2), accent=(236, 72, 153), on_change=self.set_swing_time_ms,
+        )
+        self.draw_slider_row(
+            14, 216, SCREEN_W - 28, 42,
+            "Max Trot Arch Ratio", duty * 100.0, 20.0, 50.0, "% Air", fmt="{:.0f}",
+            focused=(self.speed_focus_idx == 3), accent=(0, 230, 118), on_change=lambda v: self.set_swing_duty(v / 100.0),
         )
 
-        # Split-Speed Preset Buttons Grid
+        # 4 Compact One-Row Presets + Save (y=266..302)
         presets = [
-            ("Safe Bench (180 Push / 300 Arch)", 180.0, 300.0, 0.35, (120, 144, 156)),
-            ("MG996R 6V (300 Push / 420 Arch)", 300.0, 420.0, 0.35, (0, 229, 255)),
-            ("Fast Balance (350 Push / 520 Arch)", 350.0, 520.0, 0.32, (0, 230, 118)),
-            ("MG90S 9g Fast (550 Push / 750 Arch)", 550.0, 750.0, 0.30, (255, 171, 0)),
+            ("Safe 180/300", 180.0, 300.0, 260.0, 0.35, (120, 144, 156)),
+            ("MG996R 300/450", 300.0, 450.0, 200.0, 0.35, (0, 229, 255)),
+            ("Fast 350/520", 350.0, 520.0, 170.0, 0.32, (0, 230, 118)),
+            ("MG90S 550/750", 550.0, 750.0, 130.0, 0.30, (255, 171, 0)),
         ]
-
-        for idx, (label, p_st, p_sw, p_du, col) in enumerate(presets):
-            bx = 14 + (idx % 2) * 308
-            by = 244 + (idx // 2) * 44
+        pw = (SCREEN_W - 28 - 18) // 4
+        for idx, (label, p_st, p_sw, p_ms, p_du, col) in enumerate(presets):
+            bx = 14 + idx * (pw + 6)
             is_act = (abs(stance_spd - p_st) < 10.0) and (abs(swing_spd - p_sw) < 15.0)
             self.draw_interactive_button(
-                bx,
-                by,
-                298,
-                38,
-                label,
-                active=is_act,
-                focused=(self.speed_focus_idx == idx + 3),
-                active_bg=col,
-                font=self.font_small,
-                on_click=lambda st=p_st, sw=p_sw, du=p_du, lbl=label: self._apply_speed_preset(st, sw, du, lbl),
+                bx, 268, pw, 36, label, active=is_act, active_bg=col, font=self.font_small,
+                on_click=lambda st=p_st, sw=p_sw, ms=p_ms, du=p_du, lbl=label: self._apply_speed_preset(st, sw, ms, du, lbl),
             )
 
-        # Kinematics Summary Bar
-        self.fill_rect(14, 336, SCREEN_W - 28, 64, 18, 22, 34)
-        self.draw_rect(14, 336, SCREEN_W - 28, 64, 42, 54, 82)
+        # Save Button + Telemetry Box (y=314..400)
+        self.draw_interactive_button(
+            14, 312, SCREEN_W - 28, 30,
+            "SAVE SPEED & CONSTANT AIR TIME TO ROBOT FLASH",
+            active=True, active_bg=(0, 230, 118), font=self.font_small,
+            on_click=lambda: (self.robot.queue_pose_update(save=True), self.show_toast("Speed & Air Time Saved to Flash!")),
+        )
+        self.fill_rect(14, 348, SCREEN_W - 28, 52, 18, 22, 34)
+        self.draw_rect(14, 348, SCREEN_W - 28, 52, 42, 54, 82)
         overlap_pct = max(0, int(round((0.50 - duty) * 200.0)))
         self.render_text(
-            f"Arch Recovery: {swing_spd:.0f} deg/s ({swing_spd*0.02:.1f} deg/tick)  |  Push: {stance_spd:.0f} deg/s ({stance_spd*0.02:.1f} deg/tick)",
-            24,
-            348,
-            self.font_mono,
-            0,
-            229,
-            255,
+            f"Fixed Air Time: {air_ms:.0f} ms (Stays constant even at low throttle!)",
+            24, 357, self.font_mono, 236, 72, 153,
         )
         self.render_text(
-            f"Trot Duty Split: {int(round(duty*100))}% Air / {int(round((1-duty)*100))}% Ground  |  4-Foot Ground Overlap: {overlap_pct}%",
-            24,
-            372,
-            self.font_mono,
-            0,
-            230,
-            118,
+            f"Push:{stance_spd:.0f} deg/s  |  Arch:{swing_spd:.0f} deg/s  |  4-Foot Overlap: {overlap_pct}%",
+            24, 378, self.font_mono, 0, 229, 255,
         )
 
-    def _apply_speed_preset(self, stance_spd, swing_spd, duty, label):
+    def _apply_speed_preset(self, stance_spd, swing_spd, air_ms, duty, label):
         with self.robot.lock:
             self.robot.servo_speed = stance_spd
             self.robot.swing_speed = swing_spd
+            self.robot.swing_time_ms = air_ms
             self.robot.swing_duty = duty
         self.robot.queue_pose_update(save=True)
-        self.show_toast(f"Saved Preset: {label}")
+        self.show_toast(f"Saved Preset: {label} ({air_ms:.0f}ms air)")
+
+    # -------------------------------------------------------------------------
+    # Page 4: EASING CURVES & LIVE ANIMATED GRAPHS
+    # -------------------------------------------------------------------------
+    def draw_ease_page(self):
+        with self.robot.lock:
+            curve = self.robot.swing_curve
+            air_ms = self.robot.swing_time_ms
+            in_ease = self.robot.input_ease
+
+        # --- LEFT SIDE: Dual Live Animated Easing Graphs (x=14..334, y=70..400) ---
+        gx, gw = 14, 320
+
+        # 1. TOP GRAPH: Foot Swing Arch Trajectory X(s) & Z(s) + Animated Foot Dot (y=70..232)
+        g1y, g1h = 70, 162
+        self.fill_rect(gx, g1y, gw, g1h, 10, 14, 24)
+        self.draw_rect(gx, g1y, gw, g1h, 45, 58, 88)
+        self.render_text("FOOT ARCH: X(Cyan) & Z(Green)", gx + 8, g1y + 6, self.font_small, 0, 229, 255)
+
+        px0, py0 = gx + 14, g1y + 24
+        pw, ph = gw - 28, g1h - 46
+        self.fill_rect(px0, py0, pw, ph, 14, 18, 30)
+        self.draw_rect(px0, py0, pw, ph, 34, 44, 68)
+        # Grid midlines
+        self.draw_line(px0 + pw // 2, py0, px0 + pw // 2, py0 + ph, 26, 34, 52)
+        self.draw_line(px0, py0 + ph // 2, px0 + pw, py0 + ph // 2, 26, 34, 52)
+
+        # Plot X(s) (Cyan) and Z(s) (Green)
+        steps = 48
+        prev_x_pt = None
+        prev_z_pt = None
+        for i in range(steps + 1):
+            s = i / float(steps)
+            sx, sz = self.eval_swing_curve(curve, s)
+            cx_pt = px0 + int(s * pw)
+            cy_x = py0 + ph - 4 - int(sx * (ph - 8))
+            cy_z = py0 + ph - 4 - int(sz * (ph - 8))
+            if prev_x_pt is not None:
+                self.draw_thick_line(prev_x_pt[0], prev_x_pt[1], cx_pt, cy_x, 2, 56, 189, 248)
+                self.draw_thick_line(prev_z_pt[0], prev_z_pt[1], cx_pt, cy_z, 2, 34, 197, 94)
+            prev_x_pt = (cx_pt, cy_x)
+            prev_z_pt = (cx_pt, cy_z)
+
+        # Live Animated Yellow Foot Dot tracing actual Air Time (ms) with 350ms stance pause
+        cycle_s = (air_ms + 350.0) / 1000.0
+        t_in_cycle = time.time() % cycle_s
+        s_anim = min(1.0, (t_in_cycle * 1000.0) / max(40.0, air_ms))
+        ax, az = self.eval_swing_curve(curve, s_anim)
+        dot_x = px0 + int(ax * pw)
+        dot_y = py0 + ph - 4 - int(az * (ph - 8))
+        self.fill_circle(dot_x, dot_y, 6, 250, 204, 21)
+        self.draw_circle(dot_x, dot_y, 6, 255, 255, 255, thickness=1)
+
+        self.render_text(
+            f"Dot speed = {air_ms:.0f}ms Air  |  {self.CURVE_NAMES[curve]}",
+            gx + gw // 2, g1y + g1h - 14, self.font_small, 250, 204, 21, align="center",
+        )
+
+        # 2. BOTTOM GRAPH: Joystick / Tilt Step Response 0 -> 100% over 500ms (y=240..400)
+        g2y, g2h = 240, 160
+        self.fill_rect(gx, g2y, gw, g2h, 10, 14, 24)
+        self.draw_rect(gx, g2y, gw, g2h, 45, 58, 88)
+        self.render_text("JOYSTICK RAMP (0->100% / 500ms)", gx + 8, g2y + 6, self.font_small, 192, 132, 252)
+
+        p2x, p2y = gx + 14, g2y + 24
+        p2w, p2h = gw - 28, g2h - 46
+        self.fill_rect(p2x, p2y, p2w, p2h, 14, 18, 30)
+        self.draw_rect(p2x, p2y, p2w, p2h, 34, 44, 68)
+        # Target 100% line near top
+        self.draw_line(p2x, p2y + 8, p2x + p2w, p2y + 8, 70, 82, 110)
+
+        alpha = 1.0 - max(0.0, min(1.0, in_ease)) * 0.88
+        val = 0.0
+        rise_ms = 20
+        prev_r = None
+        for k in range(26):
+            rx_pt = p2x + int((k / 25.0) * p2w)
+            ry_pt = p2y + p2h - 4 - int(val * (p2h - 12))
+            if prev_r is not None:
+                self.draw_thick_line(prev_r[0], prev_r[1], rx_pt, ry_pt, 2, 168, 85, 247)
+            prev_r = (rx_pt, ry_pt)
+            if val < 0.95:
+                rise_ms = (k + 1) * 20
+            val += (1.0 - val) * alpha
+
+        if in_ease <= 0.01:
+            rise_ms = 20
+        self.render_text(
+            f"Smooth: {int(round(in_ease*100))}%  |  95% Rise: ~{rise_ms} ms",
+            gx + gw // 2, g2y + g2h - 14, self.font_small, 192, 132, 252, align="center",
+        )
+
+        # --- RIGHT SIDE: Curve Selector & Easing Sliders (x=342..626, y=70..400) ---
+        rx = 342
+        rw = SCREEN_W - 14 - rx
+        self.render_text("SELECT SWING ARCH CURVE", rx + rw // 2, 72, self.font_small, 165, 180, 205, align="center")
+
+        for idx, cname in enumerate(self.CURVE_NAMES):
+            by = 90 + idx * 34
+            is_sel = (curve == idx)
+            self.draw_interactive_button(
+                rx, by, rw, 29, cname,
+                active=is_sel,
+                focused=(self.ease_focus_idx == idx),
+                active_bg=(0, 229, 255) if idx > 0 else (148, 163, 184),
+                font=self.font_small,
+                on_click=lambda c_i=idx: self.set_swing_curve(c_i),
+            )
+
+        # Slider 1: Joystick / Tilt Easing (0..100%)
+        sy1 = 266
+        self.fill_rect(rx, sy1, rw, 42, 18, 22, 34)
+        b1 = (255, 214, 0) if self.ease_focus_idx == 5 else (42, 54, 82)
+        self.draw_rect(rx, sy1, rw, 42, b1[0], b1[1], b1[2], thickness=(2 if self.ease_focus_idx == 5 else 1))
+        self.draw_compact_calib_slider(
+            rx + 8, sy1 + 11, rw - 16, 20, "Joy%", in_ease * 100.0, 0.0, 100.0, "{:.0f}%",
+            focused=(self.ease_focus_idx == 5), accent=(168, 85, 247),
+            on_change=lambda v: self.set_input_ease(v / 100.0),
+        )
+
+        # Slider 2: Fixed Air Time (80..450 ms)
+        sy2 = 314
+        self.fill_rect(rx, sy2, rw, 42, 18, 22, 34)
+        b2 = (255, 214, 0) if self.ease_focus_idx == 6 else (42, 54, 82)
+        self.draw_rect(rx, sy2, rw, 42, b2[0], b2[1], b2[2], thickness=(2 if self.ease_focus_idx == 6 else 1))
+        self.draw_compact_calib_slider(
+            rx + 8, sy2 + 11, rw - 16, 20, "Air", air_ms, 80.0, 450.0, "{:.0f}ms",
+            focused=(self.ease_focus_idx == 6), accent=(236, 72, 153),
+            on_change=self.set_swing_time_ms,
+        )
+
+        # Save Easing Button
+        self.draw_interactive_button(
+            rx, 364, rw, 36, "SAVE EASING TO FLASH",
+            active=True, active_bg=(0, 230, 118), font=self.font_small,
+            on_click=lambda: (self.robot.queue_pose_update(save=True), self.show_toast("Easing Curve & Air Time Saved to Flash!")),
+        )
 
     # -------------------------------------------------------------------------
     # Page 4: 12-SERVO CALIBRATION
@@ -2199,6 +2353,8 @@ class AskalBotControllerApp:
                 self.draw_pose_page()
             elif self.current_page == self.PAGE_SPEED:
                 self.draw_speed_page()
+            elif self.current_page == self.PAGE_EASE:
+                self.draw_ease_page()
             elif self.current_page == self.PAGE_CALIB:
                 self.draw_calib_page()
             elif self.current_page == self.PAGE_LINKAGE:
