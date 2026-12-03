@@ -821,8 +821,8 @@ class RobotClient:
                 "swingTimeMs": round(self.swing_time_ms, 0),
                 "swingCurve": int(self.swing_curve),
                 "inputEase": round(self.input_ease, 2),
-                "stepH": round(self.step_height, 0),
-                "stride": round(self.stride_length, 0),
+                "stepH": round(self.step_height, 1),
+                "stride": round(self.stride_length, 1),
                 "save": 1 if save else 0,
             }
 

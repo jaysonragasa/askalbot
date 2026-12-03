@@ -1,4 +1,5 @@
 import os
+import sys
 import socket
 import paramiko
 
@@ -9,6 +10,7 @@ PASS = "root"
 LOCAL_DIR = os.path.dirname(os.path.abspath(__file__))
 INPUT_TESTER_DIR = "/mnt/mmc/MUOS/application/Input Tester"
 ASKAL_CTRL_DIR = "/mnt/mmc/MUOS/application/AskalBot Controller"
+ASKAL_SIM_DIR = "/mnt/mmc/MUOS/application/AskalBot 3D Sim"
 
 
 def pick_host():
@@ -64,7 +66,7 @@ def main():
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     ssh.connect(host, username=USER, password=PASS, timeout=10)
 
-    ssh.exec_command(f'mkdir -p "{INPUT_TESTER_DIR}" "{ASKAL_CTRL_DIR}"')[1].read()
+    ssh.exec_command(f'mkdir -p "{INPUT_TESTER_DIR}" "{ASKAL_CTRL_DIR}" "{ASKAL_SIM_DIR}"')[1].read()
     ssh.exec_command("killall -9 python3 2>/dev/null || true")[1].read()
 
     sftp = ssh.open_sftp()
@@ -79,25 +81,50 @@ def main():
         upload_text_lf(sftp, os.path.join(LOCAL_DIR, "askal_bot_controller.py"), p)
     upload_text_lf(sftp, os.path.join(LOCAL_DIR, "askal_mux_launch.sh"), f"{ASKAL_CTRL_DIR}/mux_launch.sh")
 
-    pkg_files = upload_package_dir(
+    ui_files = upload_package_dir(
         ssh,
         sftp,
         os.path.join(LOCAL_DIR, "askal_ui"),
-        ["/mnt/mmc", ASKAL_CTRL_DIR],
+        ["/mnt/mmc", ASKAL_CTRL_DIR, ASKAL_SIM_DIR],
     )
-    print(f"[*] Uploaded {len(pkg_files)} modular package files to RG35XX H")
+
+    # 3. AskalBot 3D Sim standalone app + launcher + modular askal_sim package
+    for p in ["/mnt/mmc/askal_sim_app.py", f"{ASKAL_SIM_DIR}/askal_sim_app.py"]:
+        upload_text_lf(sftp, os.path.join(LOCAL_DIR, "askal_sim_app.py"), p)
+    upload_text_lf(sftp, os.path.join(LOCAL_DIR, "askal_sim_mux_launch.sh"), f"{ASKAL_SIM_DIR}/mux_launch.sh")
+
+    sim_files = upload_package_dir(
+        ssh,
+        sftp,
+        os.path.join(LOCAL_DIR, "askal_sim"),
+        ["/mnt/mmc", ASKAL_SIM_DIR],
+    )
+    print(f"[*] Uploaded {len(ui_files)} UI files + {len(sim_files)} 3D Sim files to RG35XX H")
 
     sftp.close()
 
-    py_check_list = " ".join(f'"{f}"' for f in pkg_files if f.startswith("/mnt/mmc/askal_ui"))
+    launch_target = sys.argv[1].lower() if len(sys.argv) > 1 else "ctrl"
+    if launch_target in ("sim", "3d", "3dsim"):
+        app_dir = ASKAL_SIM_DIR
+        log_file = "/mnt/mmc/askal_sim_app.log"
+    else:
+        app_dir = ASKAL_CTRL_DIR
+        log_file = "/mnt/mmc/askal_bot_controller.log"
+
+    py_check_list = " ".join(
+        f'"{f}"'
+        for f in (ui_files + sim_files)
+        if f.startswith("/mnt/mmc/askal_ui") or f.startswith("/mnt/mmc/askal_sim")
+    )
     cmd = (
         f'chmod +x /mnt/mmc/input_tester.py "{INPUT_TESTER_DIR}/mux_launch.sh" "{INPUT_TESTER_DIR}/input_tester.py" '
-        f'/mnt/mmc/askal_bot_controller.py "{ASKAL_CTRL_DIR}/mux_launch.sh" "{ASKAL_CTRL_DIR}/askal_bot_controller.py" && '
-        f'python3 -m py_compile /mnt/mmc/input_tester.py /mnt/mmc/askal_bot_controller.py {py_check_list} && '
+        f'/mnt/mmc/askal_bot_controller.py "{ASKAL_CTRL_DIR}/mux_launch.sh" "{ASKAL_CTRL_DIR}/askal_bot_controller.py" '
+        f'/mnt/mmc/askal_sim_app.py "{ASKAL_SIM_DIR}/mux_launch.sh" "{ASKAL_SIM_DIR}/askal_sim_app.py" && '
+        f'python3 -m py_compile /mnt/mmc/input_tester.py /mnt/mmc/askal_bot_controller.py /mnt/mmc/askal_sim_app.py {py_check_list} && '
         f'. /opt/muos/script/var/func.sh && '
-        f'FRONTEND stop && echo "{ASKAL_CTRL_DIR}" >/tmp/app_go && FRONTEND start app && '
+        f'FRONTEND stop && echo "{app_dir}" >/tmp/app_go && FRONTEND start app && '
         f'sleep 2 && ps | grep -E "python|mux" && '
-        f'echo "--- LOG ---" && cat /mnt/mmc/askal_bot_controller.log 2>/dev/null || true'
+        f'echo "--- LOG ---" && cat {log_file} 2>/dev/null || true'
     )
     stdin, stdout, stderr = ssh.exec_command(cmd)
     print("STDOUT:\n" + stdout.read().decode("utf-8", errors="replace"))
