@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AskalBot 3DOF — Pitch &amp; Roll Kinematics Simulator</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a2e;
+    --panel2: #19233d;
+    --border: #2a395e;
+    --cyan: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --pink: #ec4899;
+    --purple: #a855f7;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    padding: 16px;
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin-bottom: 14px;
+  }
+  h1 { font-size: 1.15rem; color: var(--cyan); letter-spacing: 0.4px; }
+  .subtitle { font-size: 0.82rem; color: var(--muted); margin-top: 2px; }
+  .mode-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 13px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .btn:hover { border-color: var(--cyan); }
+  .btn.active-cur { background: #7f1d1d; border-color: var(--red); color: #fecaca; }
+  .btn.active-true { background: #14532d; border-color: var(--green); color: #bbf7d0; }
+  .btn.active-cmp { background: #4c1d95; border-color: var(--purple); color: #e9d5ff; }
+  .btn.active-demo { background: #0c4a6e; border-color: var(--cyan); color: #e0f2fe; }
+
+  .views-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.15fr;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 1100px) {
+    .views-grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .card-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  .tag {
+    font-size: 0.72rem;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  canvas {
+    width: 100%;
+    height: 310px;
+    background: #080d1a;
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    display: block;
+  }
+
+  .bottom-grid {
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 980px) {
+    .bottom-grid { grid-template-columns: 1fr; }
+  }
+  .controls-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .joy-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .joy-pad {
+    width: 128px;
+    height: 128px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: radial-gradient(circle at center, #18233f, #090e1c);
+    border: 2px solid var(--border);
+    position: relative;
+    cursor: grab;
+    touch-action: none;
+  }
+  .joy-pad::before, .joy-pad::after {
+    content: "";
+    position: absolute;
+    background: rgba(148,163,184,0.18);
+    pointer-events: none;
+  }
+  .joy-pad::before { left: 0; right: 0; top: 50%; height: 1px; }
+  .joy-pad::after { top: 0; bottom: 0; left: 50%; width: 1px; }
+  .joy-knob {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #7dd3fc, #0284c7);
+    border: 2px solid #e0f2fe;
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.55);
+  }
+  .slider-group { display: flex; flex-direction: column; gap: 7px; flex: 1; }
+  .srow { display: flex; flex-direction: column; gap: 2px; }
+  .srow-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .srow-top strong { color: var(--text); font-family: ui-monospace, monospace; }
+  input[type=range] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
+  .demo-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+
+  .diag-box {
+    background: #0d1426;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    margin-bottom: 10px;
+  }
+  .diag-box b.bad { color: #f87171; }
+  .diag-box b.good { color: #4ade80; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  th, td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #1e293b;
+    text-align: right;
+  }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; background: #0e1629; }
+  .warn-cell { color: var(--red); font-weight: 700; }
+  .ok-cell { color: var(--green); }
+  .code-note {
+    margin-top: 8px;
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-family: ui-monospace, monospace;
+    background: #090f1e;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 8px 10px;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>ASKALBOT 3DOF — PITCH &amp; ROLL KINEMATICS SIMULATOR</h1>
+    <div class="subtitle">Compares your exact current <code>gait_engine.cpp</code> attitude math against True 3D Body-Frame Rotation IK (zero foot slip)</div>
+  </div>
+  <div class="mode-tabs">
+    <button class="btn active-cur" id="btnModeCur" onclick="setSimMode('current')">1. Current Firmware (Buggy Roll)</button>
+    <button class="btn" id="btnModeTrue" onclick="setSimMode('true3d')">2. True 3D Body Rotation</button>
+    <button class="btn" id="btnModeCmp" onclick="setSimMode('compare')">3. Overlay Compare (Both)</button>
+  </div>
+</header>
+
+<div class="views-grid">
+  <div class="card">
+    <div class="card-hdr">
+      <span>FRONT VIEW — ROLL PLANE (Looking at Dog's Face)</span>
+      <span class="tag" id="tagFront">Roll: 0.0°</span>
+    </div>
+    <canvas id="cvFront" width="520" height="360"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <span>SIDE VIEW — PITCH &amp; 4-BAR LINKAGE (Left Side)</span>
+      <span class="tag" id="tagSide">Pitch: 0.0°</span>
+    </div>
+    <canvas id="cvSide" width="520" height="360"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <span>3D PERSPECTIVE VIEW (Drag to Orbit)</span>
+      <span class="tag" id="tagSlip">Max Slip: 0.0 mm</span>
+    </div>
+    <canvas id="cv3D" width="560" height="360"></canvas>
+  </div>
+</div>
+
+<div class="bottom-grid">
+  <div class="card controls-wrap">
+    <div class="card-hdr">
+      <span>RIGHT JOYSTICK (ATTITUDE CONTROL)</span>
+      <button class="btn" style="padding:3px 9px;font-size:0.74rem;" onclick="resetPose()">Center</button>
+    </div>
+
+    <div class="joy-row">
+      <div class="joy-pad" id="joyPad">
+        <div class="joy-knob" id="joyKnob"></div>
+      </div>
+      <div class="slider-group">
+        <div class="srow">
+          <div class="srow-top"><span>Roll (Stick L/R)</span><strong id="lblRoll">0.0°</strong></div>
+          <input type="range" id="rngRoll" min="-15" max="15" step="0.5" value="0" oninput="onSlider()">
+        </div>
+        <div class="srow">
+          <div class="srow-top"><span>Pitch (Stick U/D)</span><strong id="lblPitch">0.0°</strong></div>
+          <input type="range" id="rngPitch" min="-15" max="15" step="0.5" value="0" oninput="onSlider()">
+        </div>
+        <div class="srow">
+          <div class="srow-top"><span>Yaw (True 3D Bonus)</span><strong id="lblYaw">0.0°</strong></div>
+          <input type="range" id="rngYaw" min="-15" max="15" step="0.5" value="0" oninput="onSlider()">
+        </div>
+        <div class="srow">
+          <div class="srow-top"><span>Stand Height (initZ)</span><strong id="lblZ">-95 mm</strong></div>
+          <input type="range" id="rngZ" min="-130" max="-65" step="1" value="-95" oninput="onSlider()">
+        </div>
+      </div>
+    </div>
+
+    <div class="demo-row">
+      <button class="btn" id="demoRoll" onclick="toggleDemo('roll')">Auto Roll Wave</button>
+      <button class="btn" id="demoPitch" onclick="toggleDemo('pitch')">Auto Pitch Nod</button>
+      <button class="btn" id="demoOrbit" onclick="toggleDemo('orbit')">Spot Circle Dance</button>
+      <button class="btn" onclick="toggleDemo('none')">Stop Auto</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <span>LIVE IK &amp; FOOT-SLIP DIAGNOSTICS (EXACT ASKALBOT DIMENSIONS)</span>
+      <span class="tag">L=243 W=133.2 Coxa=26.53 Fem=80 Tib=88</span>
+    </div>
+
+    <div class="diag-box" id="diagText"></div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Leg</th>
+          <th>Local X</th>
+          <th>Local Y</th>
+          <th>Local Z</th>
+          <th>Coxa°</th>
+          <th>Femur°</th>
+          <th>Tibia°</th>
+          <th>Floor Slip</th>
+        </tr>
+      </thead>
+      <tbody id="tblBody"></tbody>
+    </table>
+
+    <div class="code-note" id="formulaBox"></div>
+  </div>
+</div>
+
+<script>
+// Exact AskalBot physical geometry (matches src/robot_types.h & src/kinematics.cpp)
+const BODY_LENGTH = 243.0;
+const BODY_WIDTH  = 133.2;
+const L_COXA      = 26.53;
+const L_FEMUR     = 80.0;
+const L_TIBIA     = 88.0;
+const L_HORN      = 26.0;
+const L_ROD       = 100.0;
+const L_COWBELL   = 45.1;
+const S2_X        = 20.0;
+const S2_Y        = 20.0;
+const INIT_X      = 15.0;
+const INIT_Y      = L_COXA;
+
+const LEGS = [
+  { name: "FL", isFront: true,  isLeft: true,  frontSign:  1, leftSign:  1 },
+  { name: "FR", isFront: true,  isLeft: false, frontSign:  1, leftSign: -1 },
+  { name: "RL", isFront: false, isLeft: true,  frontSign: -1, leftSign:  1 },
+  { name: "RR", isFront: false, isLeft: false, frontSign: -1, leftSign: -1 },
+];
+
+let simMode = "current"; // "current" | "true3d" | "compare"
+let autoDemo = "roll";   // start with auto roll wave so bug is instantly visible!
+let rollDeg = 0, pitchDeg = 0, yawDeg = 0, initZ = -95;
+let camYaw = 0.58, camPitch = 0.32;
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const deg2rad = d => d * Math.PI / 180;
+const rad2deg = r => r * 180 / Math.PI;
+
+// Exact port of src/kinematics.cpp solveLegIK + calculateIK
+function solveLegIK(footX, footY) {
+  let D = Math.hypot(footX, footY);
+  if (D < 1) { footY = -80; D = 80; }
+  const minD = Math.abs(L_FEMUR - L_TIBIA) + 0.5;
+  const maxD = (L_FEMUR + L_TIBIA) - 0.5;
+  if (D > maxD || D < minD) {
+    const cD = clamp(D, minD, maxD);
+    footX *= cD / D; footY *= cD / D; D = cD;
+  }
+  const alpha = Math.atan2(footY, footX);
+  const cosBeta = clamp((L_FEMUR*L_FEMUR + D*D - L_TIBIA*L_TIBIA) / (2*L_FEMUR*D), -1, 1);
+  const theta_f = alpha + Math.acos(cosBeta);
+  const Kx = L_FEMUR * Math.cos(theta_f);
+  const Ky = L_FEMUR * Math.sin(theta_f);
+  const theta_t = Math.atan2(footY - Ky, footX - Kx);
+  const Cx = Kx - L_COWBELL * Math.cos(theta_t);
+  const Cy = Ky - L_COWBELL * Math.sin(theta_t);
+  const dx = Cx - S2_X, dy = Cy - S2_Y;
+  let d = Math.hypot(dx, dy);
+  const minRod = Math.abs(L_ROD - L_HORN) + 0.5;
+  const maxRod = (L_HORN + L_ROD) - 0.5;
+  d = clamp(d, minRod, maxRod);
+  const gamma = Math.atan2(dy, dx);
+  const cosPhi = clamp((L_HORN*L_HORN + d*d - L_ROD*L_ROD) / (2*L_HORN*d), -1, 1);
+  const theta_h = gamma + Math.acos(cosPhi);
+  const Hx = S2_X + L_HORN * Math.cos(theta_h);
+  const Hy = S2_Y + L_HORN * Math.sin(theta_h);
+  return {
+    bottomServoDeg: rad2deg(theta_f),
+    topServoDeg: rad2deg(theta_h),
+    Kx, Ky, Cx, Cy, Hx, Hy, fx: footX, fy: footY
+  };
+}
+
+function calculateIK(x, y, z) {
+  const L_yz = Math.hypot(y, z);
+  const L_p = Math.sqrt(Math.max(1.0, L_yz*L_yz - L_COXA*L_COXA));
+  const alpha_coxa = Math.atan2(y, -z);
+  const beta_coxa = Math.atan2(L_COXA, L_p);
+  const coxa_rad = alpha_coxa - beta_coxa;
+  const leg2d = solveLegIK(-x, -L_p);
+  return {
+    coxaRad: coxa_rad,
+    coxaDeg: 90 + rad2deg(coxa_rad),
+    femurDeg: 180 + leg2d.bottomServoDeg,
+    tibiaDeg: 45 + leg2d.topServoDeg,
+    L_p,
+    leg2d
+  };
+}
+
+// 3D Rotation helpers: body-to-world R = Rz(yaw) * Ry(pitch) * Rx(roll)
+// Coordinate convention:
+// +X = Forward (head), +Y = Left, +Z = Up
+// Roll > 0 (stick RIGHT): Right shoulder DOWN, Left shoulder UP!
+// Pitch > 0 (stick UP):   Front (Head) UP, Rear (Tail) DOWN!
+function rotBodyToWorld(v, rollR, pitchR, yawR) {
+  // Rx(roll): y' = y*c - z*s, z' = y*s + z*c
+  // For +Y = Left, +Z = Up, +X = Forward:
+  // Right-hand rule around +X rotates +Y (Left) -> +Z (Up) when roll > 0!
+  // That means Left shoulder moves UP (+Z) and Right shoulder moves DOWN (-Z) = ROLL RIGHT!
+  const cr = Math.cos(rollR), sr = Math.sin(rollR);
+  let x1 = v[0];
+  let y1 = v[1]*cr - v[2]*sr;
+  let z1 = v[1]*sr + v[2]*cr;
+
+  // Pitch around +Y (Left): right-hand rule around +Y rotates +Z -> +X (nose DOWN for +angle),
+  // so nose UP (+pitch) is rotation by -pitchR around +Y:
+  const cp = Math.cos(-pitchR), sp = Math.sin(-pitchR);
+  let x2 = x1*cp + z1*sp;
+  let y2 = y1;
+  let z2 = -x1*sp + z1*cp;
+
+  // Yaw around +Z
+  const cy = Math.cos(yawR), sy = Math.sin(yawR);
+  return [
+    x2*cy - y2*sy,
+    x2*sy + y2*cy,
+    z2
+  ];
+}
+
+function rotWorldToBody(v, rollR, pitchR, yawR) {
+  // Inverse of Rz(yaw) * Ry(-pitch) * Rx(roll) = Rx(-roll) * Ry(+pitch) * Rz(-yaw)
+  const cy = Math.cos(-yawR), sy = Math.sin(-yawR);
+  let x1 = v[0]*cy - v[1]*sy;
+  let y1 = v[0]*sy + v[1]*cy;
+  let z1 = v[2];
+
+  const cp = Math.cos(pitchR), sp = Math.sin(pitchR);
+  let x2 = x1*cp + z1*sp;
+  let y2 = y1;
+  let z2 = -x1*sp + z1*cp;
+
+  const cr = Math.cos(-rollR), sr = Math.sin(-rollR);
+  return [
+    x2,
+    y2*cr - z2*sr,
+    y2*sr + z2*cr
+  ];
+}
+
+// Evaluate all 4 legs under either "current" (exact gait_engine.cpp) or "true3d"
+function evaluatePose(mode, rDeg, pDeg, yDeg, zStand) {
+  const rollR  = deg2rad(rDeg);
+  const pitchR = deg2rad(pDeg);
+  const yawR   = mode === "true3d" ? deg2rad(yDeg) : 0;
+  const smoothRoll = rDeg / 15.0;
+
+  const halfL = BODY_LENGTH * 0.5;
+  const halfW = BODY_WIDTH * 0.5;
+
+  // For visualization, compute actual physical body attitude from the 4 foot Z heights
+  // in "current" mode, notice dzRoll has INVERTED sign (Left gets shorter, Right gets longer when roll > 0!)
+  const legsOut = [];
+  for (const lg of LEGS) {
+    // Hip in body coords (+X fwd, +Y left, +Z up)
+    const hipBody = [lg.frontSign * halfL, lg.leftSign * halfW, 0];
+    // Ideal planted foot in world coords (never moves on the floor!)
+    const footWorldTarget = [
+      lg.frontSign * halfL + INIT_X,
+      lg.leftSign * (halfW + INIT_Y),
+      zStand
+    ];
+
+    let legX, legY, legZ;
+    if (mode === "current") {
+      // EXACT copy of src/gait_engine.cpp lines 141-153 + clamp lines 205-206
+      legX = INIT_X;
+      legY = INIT_Y;
+      legZ = zStand;
+      const dzPitch = -lg.frontSign * halfL * Math.sin(pitchR);
+      const dxPitch = -zStand * Math.sin(pitchR) * 0.2;
+      const dzRoll  =  lg.leftSign * halfW * Math.sin(rollR);
+      const dyRoll  =  lg.leftSign * (-smoothRoll) * 6.0;
+      legX += dxPitch;
+      legY += dyRoll;
+      legZ += dzPitch + dzRoll;
+    } else {
+      // TRUE 3D Inverse Body-Frame Rotation:
+      // Transform the fixed world floor foot position into the tilted body frame, then subtract hip!
+      const footInBody = rotWorldToBody(footWorldTarget, rollR, pitchR, yawR);
+      legX = footInBody[0] - hipBody[0];
+      // Local legY is positive OUTWARD for both Left (+Y) and Right (-Y) legs!
+      legY = (footInBody[1] - hipBody[1]) * lg.leftSign;
+      legZ = footInBody[2] - hipBody[2];
+    }
+
+    legY = clamp(legY, 5.0, 55.0);
+    legZ = clamp(legZ, -135.0, -45.0);
+
+    const ik = calculateIK(legX, legY, legZ);
+
+    // Compute exact 3D joint positions in body frame for rendering!
+    // Coxa rotates in Y-Z plane by coxaRad around X axis:
+    // Local hip-to-coxa-end vector (outward = +Y_local, down = -Z):
+    const cY = L_COXA * Math.cos(ik.coxaRad);
+    const cZ = L_COXA * Math.sin(ik.coxaRad);
+    const coxaEndBody = [
+      hipBody[0],
+      hipBody[1] + lg.leftSign * cY,
+      hipBody[2] + cZ
+    ];
+    // Knee & Foot lie in the plane rotated by coxaRad (down vector = (-sin(c), -cos(c)) in (Y_local, Z))
+    // Wait: check coxa geometry:
+    // At coxaRad=0: coxa goes +Y_local (L_COXA, 0), leg plane goes straight down (0, -L_p) -> foot at (L_COXA, -L_p).
+    // For general coxaRad: coxa goes (L_COXA*cos, L_COXA*sin), leg-plane down unit is (sin, -cos)!
+    // Check: y = L_COXA*cos + L_p*sin, z = L_COXA*sin - L_p*cos -> y^2+z^2 = L_COXA^2 + L_p^2! Exact!
+    const downY = Math.sin(ik.coxaRad);
+    const downZ = -Math.cos(ik.coxaRad);
+
+    // solveLegIK uses (-x, -L_p), so leg2d.Kx is -X_leg, leg2d.Ky is -depth_along_leg_plane!
+    const kneeDepth = -ik.leg2d.Ky;
+    const kneeBody = [
+      hipBody[0] - ik.leg2d.Kx,
+      hipBody[1] + lg.leftSign * (cY + kneeDepth * downY),
+      hipBody[2] + (cZ + kneeDepth * downZ)
+    ];
+
+    const footDepth = -ik.leg2d.fy;
+    const footBody = [
+      hipBody[0] - ik.leg2d.fx,
+      hipBody[1] + lg.leftSign * (cY + footDepth * downY),
+      hipBody[2] + (cZ + footDepth * downZ)
+    ];
+
+    // If body is at the intended orientation (or actual tilt implied by current mode):
+    // In current mode, note that dzRoll actually tilts the body OPPOSITE to rollR!
+    const visRollR = (mode === "current") ? -rollR : rollR;
+    const hipW     = rotBodyToWorld(hipBody, visRollR, pitchR, yawR);
+    const coxaEndW = rotBodyToWorld(coxaEndBody, visRollR, pitchR, yawR);
+    const kneeW    = rotBodyToWorld(kneeBody, visRollR, pitchR, yawR);
+    const footW    = rotBodyToWorld(footBody, visRollR, pitchR, yawR);
+
+    // Slip = horizontal & vertical error vs the planted floor footprint!
+    const slipX = footW[0] - footWorldTarget[0];
+    const slipY = footW[1] - footWorldTarget[1];
+    const slipZ = footW[2] - footWorldTarget[2];
+    const slipTotal = Math.hypot(slipX, slipY, slipZ);
+
+    legsOut.push({
+      ...lg,
+      legX, legY, legZ,
+      ik,
+      hipBody, coxaEndBody, kneeBody, footBody,
+      hipW, coxaEndW, kneeW, footW,
+      footWorldTarget,
+      slipX, slipY, slipZ, slipTotal,
+      visRollR, pitchR, yawR
+    });
+  }
+  return legsOut;
+}
+
+// ============================================================================
+// Canvas 1: FRONT VIEW (Roll Plane: World Y vs World Z, Looking at Dog's Face)
+// On screen: Left side of screen = Robot's RIGHT side (-Y), Right side of screen = Robot's LEFT side (+Y)
+// ============================================================================
+function drawFrontView(curLegs, trueLegs) {
+  const cv = document.getElementById("cvFront");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const scale = 1.65;
+  const cx = W * 0.5;
+  const floorY = H - 56;
+  // World Z = initZ is on the floor! So world Z=0 (chassis center) is at floorY + initZ*scale
+  const toScr = (wy, wz) => [
+    cx + wy * scale,                // +Y (Dog's Left) goes RIGHT on screen (facing dog!)
+    floorY - (wz - initZ) * scale
+  ];
+
+  // Grid & Floor
+  ctx.strokeStyle = "#172036"; ctx.lineWidth = 1;
+  for (let y = -140; y <= 140; y += 20) {
+    const [sx] = toScr(y, 0);
+    ctx.beginPath(); ctx.moveTo(sx, 14); ctx.lineTo(sx, floorY); ctx.stroke();
+  }
+  for (let z = initZ; z <= 60; z += 20) {
+    const [, sy] = toScr(0, z);
+    ctx.beginPath(); ctx.moveTo(16, sy); ctx.lineTo(W - 16, sy); ctx.stroke();
+  }
+  // Floor line
+  ctx.strokeStyle = "#475569"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, floorY); ctx.lineTo(W - 16, floorY); ctx.stroke();
+
+  // Labels
+  ctx.fillStyle = "#64748b"; ctx.font = "11px monospace";
+  ctx.fillText("DOG RIGHT (-Y)", 18, floorY + 20);
+  ctx.fillText("DOG LEFT (+Y)", W - 115, floorY + 20);
+  ctx.fillText("GROUND (Z=" + initZ + "mm)", cx - 58, floorY + 38);
+
+  function renderFrontRig(legs, isGhost, colorSet) {
+    // Use front pair FL (0) & FR (1)
+    const fl = legs[0], fr = legs[1];
+    ctx.save();
+    ctx.globalAlpha = isGhost ? 0.38 : 1.0;
+
+    // Planted floor target pins (green rings on ground)
+    for (const lg of [fl, fr]) {
+      const [tx, ty] = toScr(lg.footWorldTarget[1], lg.footWorldTarget[2]);
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(tx, ty, 7, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Chassis beam between FR hip and FL hip
+    const [hRx, hRy] = toScr(fr.hipW[1], fr.hipW[2]);
+    const [hLx, hLy] = toScr(fl.hipW[1], fl.hipW[2]);
+    ctx.strokeStyle = colorSet.body; ctx.lineWidth = isGhost ? 5 : 8; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(hRx, hRy); ctx.lineTo(hLx, hLy); ctx.stroke();
+
+    // Upward normal arrow on chassis center (shows body tilt direction!)
+    const midX = (hRx + hLx) * 0.5, midY = (hRy + hLy) * 0.5;
+    const nx = -(hLy - hRy), ny = (hLx - hRx);
+    const nLen = Math.hypot(nx, ny) || 1;
+    ctx.strokeStyle = colorSet.arrow; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
+    ctx.lineTo(midX + (nx / nLen) * 32, midY + (ny / nLen) * 32);
+    ctx.stroke();
+
+    // Draw FL & FR legs (Hip -> Coxa -> Knee -> Foot)
+    for (const lg of [fl, fr]) {
+      const pH = toScr(lg.hipW[1], lg.hipW[2]);
+      const pC = toScr(lg.coxaEndW[1], lg.coxaEndW[2]);
+      const pK = toScr(lg.kneeW[1], lg.kneeW[2]);
+      const pF = toScr(lg.footW[1], lg.footW[2]);
+      const pT = toScr(lg.footWorldTarget[1], lg.footWorldTarget[2]);
+
+      // Coxa link (Orange/Amber)
+      ctx.strokeStyle = colorSet.coxa; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pC[0], pC[1]); ctx.stroke();
+      // Upper/Lower leg
+      ctx.strokeStyle = colorSet.femur; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(pC[0], pC[1]); ctx.lineTo(pK[0], pK[1]); ctx.stroke();
+      ctx.strokeStyle = colorSet.tibia; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+
+      // Joints
+      ctx.fillStyle = "#e2e8f0";
+      ctx.beginPath(); ctx.arc(pH[0], pH[1], 5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = colorSet.coxa;
+      ctx.beginPath(); ctx.arc(pC[0], pC[1], 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = colorSet.tibia;
+      ctx.beginPath(); ctx.arc(pF[0], pF[1], 5, 0, Math.PI * 2); ctx.fill();
+
+      // Slip vector from planted floor target -> actual foot!
+      if (!isGhost && lg.slipTotal > 1.5) {
+        ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(pT[0], pT[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#fca5a5"; ctx.font = "bold 11px monospace";
+        ctx.fillText(`SLIP ${lg.slipTotal.toFixed(0)}mm`, pF[0] - 28, pF[1] - 12);
+      }
+    }
+    ctx.restore();
+  }
+
+  const trueCols = { body: "#22c55e", arrow: "#4ade80", coxa: "#f59e0b", femur: "#38bdf8", tibia: "#4ade80" };
+  const curCols  = { body: "#ef4444", arrow: "#f87171", coxa: "#fb923c", femur: "#38bdf8", tibia: "#f43f5e" };
+
+  if (simMode === "compare") {
+    renderFrontRig(trueLegs, true, trueCols);
+    renderFrontRig(curLegs, false, curCols);
+  } else if (simMode === "true3d") {
+    renderFrontRig(trueLegs, false, trueCols);
+  } else {
+    renderFrontRig(curLegs, false, curCols);
+  }
+
+  // Direction indicator banner inside front view
+  if (Math.abs(rollDeg) > 0.5) {
+    const cmdTxt = rollDeg > 0 ? "CMD: ROLL RIGHT (Right Side DOWN)" : "CMD: ROLL LEFT (Left Side DOWN)";
+    ctx.fillStyle = "#94a3b8"; ctx.font = "11px monospace";
+    ctx.fillText(cmdTxt, 16, 22);
+    if (simMode !== "true3d") {
+      ctx.fillStyle = "#f87171";
+      ctx.fillText("ACTUAL: Tilted OPPOSITE + Coxas don't compensate!", 16, 38);
+    } else {
+      ctx.fillStyle = "#4ade80";
+      ctx.fillText("ACTUAL: Tilts RIGHT & Coxas pivot to keep feet planted!", 16, 38);
+    }
+  }
+}
+
+// ============================================================================
+// Canvas 2: SIDE VIEW (Pitch Plane: World X vs World Z, Head on LEFT)
+// Shows exact 4-bar parallel linkage on Front-Left & Rear-Left legs!
+// ============================================================================
+function drawSideView(curLegs, trueLegs) {
+  const cv = document.getElementById("cvSide");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const scale = 1.25;
+  const cx = W * 0.52;
+  const floorY = H - 52;
+  // Head (+X) is to the LEFT (matching AskalBot's stacked left-leg view!)
+  const toScr = (wx, wz) => [
+    cx - wx * scale,
+    floorY - (wz - initZ) * scale
+  ];
+
+  // Grid & Floor
+  ctx.strokeStyle = "#172036"; ctx.lineWidth = 1;
+  for (let x = -180; x <= 180; x += 30) {
+    const [sx] = toScr(x, 0);
+    ctx.beginPath(); ctx.moveTo(sx, 14); ctx.lineTo(sx, floorY); ctx.stroke();
+  }
+  ctx.strokeStyle = "#475569"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, floorY); ctx.lineTo(W - 16, floorY); ctx.stroke();
+
+  ctx.fillStyle = "#64748b"; ctx.font = "11px monospace";
+  ctx.fillText("<- HEAD (+X)", 18, floorY + 20);
+  ctx.fillText("TAIL (-X) ->", W - 105, floorY + 20);
+
+  function renderSideRig(legs, isGhost, bodyCol) {
+    const fl = legs[0], rl = legs[2]; // Left side pair
+    ctx.save();
+    ctx.globalAlpha = isGhost ? 0.35 : 1.0;
+
+    // Planted targets
+    for (const lg of [fl, rl]) {
+      const [tx, ty] = toScr(lg.footWorldTarget[0], lg.footWorldTarget[2]);
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(tx, ty, 6, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Chassis spine (FL hip to RL hip)
+    const pFL = toScr(fl.hipW[0], fl.hipW[2]);
+    const pRL = toScr(rl.hipW[0], rl.hipW[2]);
+    ctx.strokeStyle = bodyCol; ctx.lineWidth = isGhost ? 5 : 8; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(pFL[0], pFL[1]); ctx.lineTo(pRL[0], pRL[1]); ctx.stroke();
+
+    // Draw full 4-bar linkage on each left leg
+    for (const lg of [fl, rl]) {
+      const pH = toScr(lg.hipW[0], lg.hipW[2]);
+      const pK = toScr(lg.kneeW[0], lg.kneeW[2]);
+      const pF = toScr(lg.footW[0], lg.footW[2]);
+      const pT = toScr(lg.footWorldTarget[0], lg.footWorldTarget[2]);
+
+      // Transform 4-bar S2, Horn, Cowbell from leg 2D plane into tilted world X-Z
+      const m = lg.ik.leg2d;
+      const toW = (lx2d, ly2d) => {
+        // leg2d (-x, -L_p) -> body offset (-lx2d, 0, ly2d) around hipBody
+        const bPt = [lg.hipBody[0] - lx2d, lg.hipBody[1], lg.hipBody[2] + ly2d];
+        const wPt = rotBodyToWorld(bPt, lg.visRollR, lg.pitchR, lg.yawR);
+        return toScr(wPt[0], wPt[2]);
+      };
+      const pS2 = toW(S2_X, S2_Y);
+      const pHr = toW(m.Hx, m.Hy);
+      const pCb = toW(m.Cx, m.Cy);
+
+      // Femur (Cyan), Tibia (Green), Cowbell (Orange), Horn (Pink), Rod (Amber)
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pK[0], pK[1]); ctx.stroke();
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+      ctx.strokeStyle = "#f97316"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pCb[0], pCb[1]); ctx.stroke();
+      ctx.strokeStyle = "#ec4899"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(pS2[0], pS2[1]); ctx.lineTo(pHr[0], pHr[1]); ctx.stroke();
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(pHr[0], pHr[1]); ctx.lineTo(pCb[0], pCb[1]); ctx.stroke();
+
+      ctx.fillStyle = "#38bdf8"; ctx.beginPath(); ctx.arc(pH[0], pH[1], 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#ec4899"; ctx.beginPath(); ctx.arc(pS2[0], pS2[1], 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#22c55e"; ctx.beginPath(); ctx.arc(pF[0], pF[1], 4.5, 0, Math.PI * 2); ctx.fill();
+
+      if (!isGhost && lg.slipTotal > 1.5) {
+        ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(pT[0], pT[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    ctx.restore();
+  }
+
+  if (simMode === "compare") {
+    renderSideRig(trueLegs, true, "#22c55e");
+    renderSideRig(curLegs, false, "#ef4444");
+  } else if (simMode === "true3d") {
+    renderSideRig(trueLegs, false, "#22c55e");
+  } else {
+    renderSideRig(curLegs, false, "#ef4444");
+  }
+}
+
+// ============================================================================
+// Canvas 3: INTERACTIVE 3D PERSPECTIVE VIEW (Drag to Orbit!)
+// ============================================================================
+function draw3DView(curLegs, trueLegs) {
+  const cv = document.getElementById("cv3D");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const proj = (pt) => {
+    // Center around z = initZ * 0.45
+    const x = pt[0], y = pt[1], z = pt[2] - initZ * 0.45;
+    const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
+    const rx = x * cy - y * sy;
+    const ry = x * sy + y * cy;
+    const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+    const rz = z * cp + ry * sp;
+    const depth = -z * sp + ry * cp + 520;
+    const f = 540 / Math.max(120, depth);
+    return [W * 0.5 - rx * f, H * 0.54 - rz * f, depth];
+  };
+
+  // Floor Grid at Z = initZ
+  ctx.strokeStyle = "#162038"; ctx.lineWidth = 1;
+  for (let g = -180; g <= 180; g += 45) {
+    const a = proj([g, -135, initZ]), b = proj([g, 135, initZ]);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    const c = proj([-180, g * 0.75, initZ]), d = proj([180, g * 0.75, initZ]);
+    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+  }
+
+  function render3DRig(legs, isGhost, bodyCol) {
+    ctx.save();
+    ctx.globalAlpha = isGhost ? 0.34 : 1.0;
+
+    // Planted floor target markers
+    for (const lg of legs) {
+      const pt = proj(lg.footWorldTarget);
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(pt[0], pt[1], 6, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Chassis rectangle (FL -> FR -> RR -> RL)
+    const order = [0, 1, 3, 2];
+    const pts = order.map(i => proj(legs[i].hipW));
+    ctx.fillStyle = isGhost ? "rgba(34,197,94,0.12)" : "rgba(56,189,248,0.14)";
+    ctx.strokeStyle = bodyCol;
+    ctx.lineWidth = isGhost ? 2 : 3.5;
+    ctx.beginPath();
+    pts.forEach((p, idx) => idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Head arrow on front edge
+    const headMid = proj([BODY_LENGTH * 0.5 + 30, 0, 0]);
+    const headBase = proj(rotBodyToWorld([BODY_LENGTH * 0.5, 0, 0], legs[0].visRollR, legs[0].pitchR, legs[0].yawR));
+    const headTip  = proj(rotBodyToWorld([BODY_LENGTH * 0.5 + 34, 0, 0], legs[0].visRollR, legs[0].pitchR, legs[0].yawR));
+    ctx.strokeStyle = "#facc15"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(headBase[0], headBase[1]); ctx.lineTo(headTip[0], headTip[1]); ctx.stroke();
+    ctx.fillStyle = "#facc15"; ctx.font = "bold 11px monospace";
+    ctx.fillText("HEAD", headTip[0] - 14, headTip[1] - 6);
+
+    // Draw all 4 legs
+    for (const lg of legs) {
+      const pH = proj(lg.hipW);
+      const pC = proj(lg.coxaEndW);
+      const pK = proj(lg.kneeW);
+      const pF = proj(lg.footW);
+      const pT = proj(lg.footWorldTarget);
+
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pC[0], pC[1]); ctx.stroke();
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(pC[0], pC[1]); ctx.lineTo(pK[0], pK[1]); ctx.stroke();
+      ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+
+      ctx.fillStyle = "#e2e8f0"; ctx.beginPath(); ctx.arc(pH[0], pH[1], 3.5, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = "#22c55e"; ctx.beginPath(); ctx.arc(pF[0], pF[1], 4.5, 0, Math.PI*2); ctx.fill();
+
+      if (!isGhost) {
+        ctx.fillStyle = "#94a3b8"; ctx.font = "10px monospace";
+        ctx.fillText(lg.name, pH[0] + 6, pH[1] - 5);
+        if (lg.slipTotal > 1.5) {
+          ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(pT[0], pT[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  if (simMode === "compare") {
+    render3DRig(trueLegs, true, "#22c55e");
+    render3DRig(curLegs, false, "#ef4444");
+  } else if (simMode === "true3d") {
+    render3DRig(trueLegs, false, "#22c55e");
+  } else {
+    render3DRig(curLegs, false, "#ef4444");
+  }
+}
+
+// ============================================================================
+// UI & Telemetry Rendering
+// ============================================================================
+function updateAll() {
+  const curLegs  = evaluatePose("current", rollDeg, pitchDeg, yawDeg, initZ);
+  const trueLegs = evaluatePose("true3d",  rollDeg, pitchDeg, yawDeg, initZ);
+  const activeLegs = (simMode === "true3d") ? trueLegs : curLegs;
+
+  drawFrontView(curLegs, trueLegs);
+  drawSideView(curLegs, trueLegs);
+  draw3DView(curLegs, trueLegs);
+
+  document.getElementById("tagFront").textContent = `Roll: ${rollDeg >= 0 ? "+" : ""}${rollDeg.toFixed(1)}°`;
+  document.getElementById("tagSide").textContent  = `Pitch: ${pitchDeg >= 0 ? "+" : ""}${pitchDeg.toFixed(1)}°`;
+  const maxSlip = Math.max(...activeLegs.map(l => l.slipTotal));
+  const slipEl = document.getElementById("tagSlip");
+  slipEl.textContent = `Max Foot Slip: ${maxSlip.toFixed(1)} mm`;
+  slipEl.style.color = maxSlip > 4 ? "#f87171" : "#4ade80";
+
+  // Diagnostics explanation
+  const diag = document.getElementById("diagText");
+  if (simMode === "true3d") {
+    diag.innerHTML = `<b class="good">TRUE 3D BODY ROTATION (Inverse Euler Matrix):</b>
+      Every foot stays <b class="good">100% pinned to the green floor markers (0.0 mm slip)</b>!
+      When rolling <b>${rollDeg.toFixed(1)}°</b>, all 4 Coxas automatically pivot by <b>${(-rollDeg).toFixed(1)}°</b> so the legs stay straight under gravity while the torso tilts cleanly. Bonus: supports <b>Yaw twist</b> too!`;
+    document.getElementById("formulaBox").textContent =
+`// True 3D Body-Frame Attitude IK (Zero Foot Slip):
+Vec3 footWorld = { frontSign*BODY_LENGTH/2 + initX, leftSign*(BODY_WIDTH/2 + initY), initZ };
+Vec3 footBody  = R_inverse(rollRad, pitchRad, yawRad) * footWorld;
+legX = footBody.x - frontSign * (BODY_LENGTH * 0.5f);
+legY = (footBody.y - leftSign * (BODY_WIDTH * 0.5f)) * leftSign;
+legZ = footBody.z;`;
+  } else {
+    diag.innerHTML = `<b class="bad">WHY CURRENT ROLL LOOKS WEIRD (src/gait_engine.cpp L146-153):</b><br>
+      1. <b class="bad">Inverted Roll Z-sign:</b> Pushing Roll Right (+15°) makes Left shorter (Z=-78mm) and Right longer (Z=-112mm) -> tilts the WRONG way!<br>
+      2. <b class="bad">Missing Coxa angle compensation:</b> Rolling 15° at Z=-95mm requires ~<b>25 mm</b> of lateral Y shift so Coxas pivot vertical, but current code only adds <b>6 mm</b> -> feet try to scrape <b>${maxSlip.toFixed(1)} mm</b> sideways across the floor!<br>
+      3. <b class="bad">Missing Pitch X/cos compensation:</b> Pitching 15° only shifts X by 20% (~5 mm instead of ~25 mm), pulling feet forward/back.`;
+    document.getElementById("formulaBox").textContent =
+`// Current src/gait_engine.cpp (Lines 146-153):
+float dzPitch = -frontSign * (BODY_LENGTH * 0.5f) * sinf(pitchRad);
+float dxPitch = -state.pose.initZ * sinf(pitchRad) * 0.2f; // <-- 5x too small!
+float dzRoll  =  leftSign * (BODY_WIDTH * 0.5f) * sinf(rollRad); // <-- inverted sign!
+float dyRoll  =  leftSign * (-smoothRoll) * 6.0f;                // <-- ~25mm needed, not 6mm!`;
+  }
+
+  // Table
+  const tbody = document.getElementById("tblBody");
+  tbody.innerHTML = activeLegs.map(l => {
+    const cWarn = (l.ik.coxaDeg < 15 || l.ik.coxaDeg > 165) ? "warn-cell" : "";
+    const fWarn = (l.ik.femurDeg < 10 || l.ik.femurDeg > 175) ? "warn-cell" : "";
+    const tWarn = (l.ik.tibiaDeg < 10 || l.ik.tibiaDeg > 175) ? "warn-cell" : "";
+    const sCls  = l.slipTotal > 4.0 ? "warn-cell" : "ok-cell";
+    return `<tr>
+      <td><b>${l.name}</b></td>
+      <td>${l.legX.toFixed(1)}</td>
+      <td>${l.legY.toFixed(1)}</td>
+      <td>${l.legZ.toFixed(1)}</td>
+      <td class="${cWarn}">${l.ik.coxaDeg.toFixed(1)}°</td>
+      <td class="${fWarn}">${l.ik.femurDeg.toFixed(1)}°</td>
+      <td class="${tWarn}">${l.ik.tibiaDeg.toFixed(1)}°</td>
+      <td class="${sCls}">${l.slipTotal.toFixed(1)} mm</td>
+    </tr>`;
+  }).join("");
+
+  // Sync sliders & joystick knob
+  document.getElementById("rngRoll").value = rollDeg;
+  document.getElementById("rngPitch").value = pitchDeg;
+  document.getElementById("rngYaw").value = yawDeg;
+  document.getElementById("rngZ").value = initZ;
+  document.getElementById("lblRoll").textContent  = `${rollDeg >= 0 ? "+" : ""}${rollDeg.toFixed(1)}°`;
+  document.getElementById("lblPitch").textContent = `${pitchDeg >= 0 ? "+" : ""}${pitchDeg.toFixed(1)}°`;
+  document.getElementById("lblYaw").textContent   = `${yawDeg >= 0 ? "+" : ""}${yawDeg.toFixed(1)}°`;
+  document.getElementById("lblZ").textContent     = `${initZ.toFixed(0)} mm`;
+
+  const knob = document.getElementById("joyKnob");
+  knob.style.left = `${50 + (rollDeg / 15) * 38}%`;
+  knob.style.top  = `${50 - (pitchDeg / 15) * 38}%`;
+}
+
+function setSimMode(m) {
+  simMode = m;
+  document.getElementById("btnModeCur").className  = "btn" + (m === "current" ? " active-cur" : "");
+  document.getElementById("btnModeTrue").className = "btn" + (m === "true3d"  ? " active-true" : "");
+  document.getElementById("btnModeCmp").className  = "btn" + (m === "compare" ? " active-cmp" : "");
+  updateAll();
+}
+
+function toggleDemo(d) {
+  autoDemo = (autoDemo === d) ? "none" : d;
+  document.getElementById("demoRoll").className  = "btn" + (autoDemo === "roll"  ? " active-demo" : "");
+  document.getElementById("demoPitch").className = "btn" + (autoDemo === "pitch" ? " active-demo" : "");
+  document.getElementById("demoOrbit").className = "btn" + (autoDemo === "orbit" ? " active-demo" : "");
+}
+
+function resetPose() {
+  toggleDemo("none");
+  rollDeg = 0; pitchDeg = 0; yawDeg = 0; initZ = -95;
+  updateAll();
+}
+
+function onSlider() {
+  toggleDemo("none");
+  rollDeg  = parseFloat(document.getElementById("rngRoll").value);
+  pitchDeg = parseFloat(document.getElementById("rngPitch").value);
+  yawDeg   = parseFloat(document.getElementById("rngYaw").value);
+  initZ    = parseFloat(document.getElementById("rngZ").value);
+  updateAll();
+}
+
+// Virtual Right Joystick dragging
+const joyPad = document.getElementById("joyPad");
+let joyDrag = false;
+function handleJoy(e) {
+  const r = joyPad.getBoundingClientRect();
+  const nx = clamp(((e.clientX - r.left) / r.width - 0.5) * 2.2, -1, 1);
+  const ny = clamp(-((e.clientY - r.top) / r.height - 0.5) * 2.2, -1, 1);
+  toggleDemo("none");
+  rollDeg = nx * 15;
+  pitchDeg = ny * 15;
+  updateAll();
+}
+joyPad.addEventListener("pointerdown", e => { joyDrag = true; joyPad.setPointerCapture(e.pointerId); handleJoy(e); });
+joyPad.addEventListener("pointermove", e => { if (joyDrag) handleJoy(e); });
+joyPad.addEventListener("pointerup", () => { joyDrag = false; });
+
+// 3D Orbit camera dragging
+const cv3D = document.getElementById("cv3D");
+let orbitDrag = false, lastX = 0, lastY = 0;
+cv3D.addEventListener("pointerdown", e => { orbitDrag = true; lastX = e.clientX; lastY = e.clientY; cv3D.setPointerCapture(e.pointerId); });
+cv3D.addEventListener("pointermove", e => {
+  if (!orbitDrag) return;
+  camYaw   += (e.clientX - lastX) * 0.01;
+  camPitch  = clamp(camPitch + (e.clientY - lastY) * 0.01, -0.35, 1.25);
+  lastX = e.clientX; lastY = e.clientY;
+  updateAll();
+});
+cv3D.addEventListener("pointerup", () => { orbitDrag = false; });
+
+// Animation loop
+toggleDemo("roll");
+function tick(ts) {
+  const t = ts / 1000;
+  if (autoDemo === "roll") {
+    rollDeg = Math.sin(t * 2.1) * 14;
+    pitchDeg = 0; yawDeg = 0;
+    updateAll();
+  } else if (autoDemo === "pitch") {
+    pitchDeg = Math.sin(t * 2.1) * 14;
+    rollDeg = 0; yawDeg = 0;
+    updateAll();
+  } else if (autoDemo === "orbit") {
+    rollDeg = Math.cos(t * 1.8) * 13;
+    pitchDeg = Math.sin(t * 1.8) * 13;
+    yawDeg = Math.sin(t * 0.9) * 10;
+    updateAll();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AskalBot 3DOF — Leg Height, Stride &amp; Swing Arch Simulator</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a2e;
+    --panel2: #19233d;
+    --border: #2a395e;
+    --cyan: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --pink: #ec4899;
+    --purple: #a855f7;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    padding: 14px;
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 1.12rem; color: var(--cyan); }
+  .sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .btn {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 11px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  .btn:hover { border-color: var(--cyan); }
+  .btn.active { background: #0c4a6e; border-color: var(--cyan); color: #e0f2fe; }
+  .btn.active-g { background: #14532d; border-color: var(--green); color: #bbf7d0; }
+  .btn.active-p { background: #581c87; border-color: var(--purple); color: #f3e8ff; }
+
+  .main-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 1050px) { .main-grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .card-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  .tag {
+    font-size: 0.72rem;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family: ui-monospace, monospace;
+  }
+  .tag.ok { color: #4ade80; border-color: #166534; }
+  .tag.warn { color: #fbbf24; border-color: #92400e; }
+  .tag.bad { color: #f87171; border-color: #991b1b; background: #450a0a; }
+
+  canvas {
+    width: 100%;
+    background: #080d1a;
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    display: block;
+  }
+  #cvLeg { height: 430px; }
+  #cvTimeline { height: 195px; margin-bottom: 10px; }
+  #cvAngles { height: 223px; }
+
+  .controls-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .sbox {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .stop {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.77rem;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .stop strong { color: var(--text); font-family: ui-monospace, monospace; }
+  input[type=range] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 8px;
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-family: ui-monospace, monospace;
+  }
+  .dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .status-strip {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #0d1426;
+    border: 1px solid var(--border);
+    font-size: 0.78rem;
+    font-family: ui-monospace, monospace;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>ASKALBOT 3DOF — LEG HEIGHT, STRIDE &amp; SWING ARCH SIMULATOR</h1>
+    <div class="sub">Exact <code>gait_engine.cpp</code> + <code>kinematics.cpp</code> + <code>servo_driver.cpp</code> speed-limited slew &amp; 4-bar workspace envelope</div>
+  </div>
+  <div class="btn-row">
+    <button class="btn active" id="preMG90S" onclick="loadPreset('mg90s')">MG90S Mini (D308)</button>
+    <button class="btn" id="preMG996R" onclick="loadPreset('mg996r')">MG996R Full Bot</button>
+    <span style="color:#475569;">|</span>
+    <button class="btn active-g" id="btnTrot" onclick="setGait('TROT')">TROT (2-Beat)</button>
+    <button class="btn" id="btnWalk" onclick="setGait('WALK')">WALK (4-Beat)</button>
+    <span style="color:#475569;">|</span>
+    <button class="btn" id="btnPlay" onclick="togglePlay()">Pause</button>
+    <button class="btn" id="spd01" onclick="setSlowMo(0.15)">0.15x</button>
+    <button class="btn active-p" id="spd05" onclick="setSlowMo(0.5)">0.5x</button>
+    <button class="btn" id="spd10" onclick="setSlowMo(1.0)">1.0x</button>
+  </div>
+</header>
+
+<div class="main-grid">
+  <!-- LEFT: LIVE 4-BAR LEG + WORKSPACE + FOOT ARCH -->
+  <div class="card">
+    <div class="card-hdr">
+      <span>SIDE VIEW — 4-BAR LEG, WORKSPACE ENVELOPE &amp; SWING ARCH</span>
+      <span class="tag ok" id="tagHealth">IK HEALTHY</span>
+    </div>
+    <canvas id="cvLeg" width="660" height="460"></canvas>
+    <div class="legend">
+      <span><i class="dot" style="background:#22c55e;"></i>Safe 4-Bar Envelope</span>
+      <span><i class="dot" style="background:#38bdf8;"></i>Target D-Loop</span>
+      <span><i class="dot" style="background:#facc15;"></i>Actual Slewed Foot Trail</span>
+      <span><i class="dot" style="background:#ec4899;"></i>Horn</span>
+      <span><i class="dot" style="background:#f59e0b;"></i>Pushrod</span>
+      <span><i class="dot" style="background:#f97316;"></i>Cowbell</span>
+    </div>
+    <div class="status-strip" id="statusStrip"></div>
+  </div>
+
+  <!-- RIGHT: GAIT PHASE TIMELINE + SERVO TARGET vs ACTUAL SLEWED ANGLES -->
+  <div class="card">
+    <div class="card-hdr">
+      <span>4-LEG GAIT PHASE TIMELINE (CONSTANT AIR TIME vs THROTTLE)</span>
+      <span class="tag" id="tagTiming">Cycle: 1.30Hz | Duty: 26%</span>
+    </div>
+    <canvas id="cvTimeline" width="580" height="205"></canvas>
+
+    <div class="card-hdr" style="margin-top:4px;">
+      <span>SERVO ANGLES OVER CYCLE — TARGET (DASHED) vs ACTUAL SLEWED (SOLID)</span>
+      <span class="tag" id="tagLag">Max Slew Lag: 0.0°</span>
+    </div>
+    <canvas id="cvAngles" width="580" height="235"></canvas>
+  </div>
+</div>
+
+<!-- CONTROLS -->
+<div class="card">
+  <div class="card-hdr">
+    <span>LIVE GAIT, HEIGHT &amp; SWING PARAMETERS</span>
+    <div class="btn-row">
+      <button class="btn" id="cv0" onclick="setCurve(0)">0: Linear</button>
+      <button class="btn" id="cv1" onclick="setCurve(1)">1: Smoothstep</button>
+      <button class="btn" id="cv2" onclick="setCurve(2)">2: Sine</button>
+      <button class="btn" id="cv3" onclick="setCurve(3)">3: Quintic</button>
+      <button class="btn active" id="cv4" onclick="setCurve(4)">4: Cycloid</button>
+    </div>
+  </div>
+
+  <div class="controls-grid">
+    <div class="sbox">
+      <div class="stop"><span>Standing Height (initZ)</span><strong id="vInitZ">-80 mm</strong></div>
+      <input type="range" id="rInitZ" min="-130" max="-50" step="1" value="-80" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Neutral X Offset (initX)</span><strong id="vInitX">0.0 mm</strong></div>
+      <input type="range" id="rInitX" min="-35" max="35" step="0.5" value="0" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Step Lift Height (walkStepHeight)</span><strong id="vStepH">20 mm</strong></div>
+      <input type="range" id="rStepH" min="5" max="40" step="1" value="20" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Stride Length (walkStrideLength)</span><strong id="vStride">32 mm</strong></div>
+      <input type="range" id="rStride" min="5" max="60" step="1" value="32" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Joystick Throttle (fwd)</span><strong id="vThrottle">100%</strong></div>
+      <input type="range" id="rThrottle" min="10" max="100" step="5" value="100" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Fixed Air Time (swingTimeMs)</span><strong id="vAirMs">180 ms</strong></div>
+      <input type="range" id="rAirMs" min="60" max="450" step="10" value="180" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Stance Push Speed (servoSpeed)</span><strong id="vStanceSpd">300 °/s</strong></div>
+      <input type="range" id="rStanceSpd" min="60" max="800" step="10" value="300" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Fast Arch Speed (swingSpeed)</span><strong id="vSwingSpd">450 °/s</strong></div>
+      <input type="range" id="rSwingSpd" min="60" max="800" step="10" value="450" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Max Trot Arch Ratio (swingDuty)</span><strong id="vDuty">35%</strong></div>
+      <input type="range" id="rDuty" min="20" max="50" step="1" value="35" oninput="onParam()">
+    </div>
+    <div class="sbox">
+      <div class="stop"><span>Manual Phase Scrub (when paused)</span><strong id="vPhase">0.00</strong></div>
+      <input type="range" id="rPhase" min="0" max="0.999" step="0.005" value="0" oninput="onScrub()">
+    </div>
+  </div>
+</div>
+
+<script>
+const PRESETS = {
+  mg90s: {
+    name: "MG90S Mini (D308)",
+    coxa: 12.23, femur: 50.0, tibia: 66.8, horn: 22.0, rod: 61.7, cowbell: 32.7, s2x: 10.3, s2y: 11.7,
+    initX: 0.0, initY: 12.23, initZ: -80, stepH: 20, stride: 32, stanceSpd: 450, swingSpd: 600, airMs: 160, duty: 35, curve: 4
+  },
+  mg996r: {
+    name: "MG996R Full Bot",
+    coxa: 26.53, femur: 80.0, tibia: 88.0, horn: 26.0, rod: 100.0, cowbell: 45.1, s2x: 20.0, s2y: 20.0,
+    initX: 15.0, initY: 26.53, initZ: -95, stepH: 20, stride: 32, stanceSpd: 300, swingSpd: 450, airMs: 200, duty: 35, curve: 1
+  }
+};
+
+let L = { ...PRESETS.mg90s };
+let gaitMode = "TROT";
+let playing = true;
+let slowMo = 0.5;
+let swingCurve = 4;
+let phase = 0.0;
+
+// Slewed servo simulation state (matches ServoDriver::stepWithSpeedLimit at 50Hz)
+let slewFem = 135, slewTib = 140;
+let footTrail = [];
+let workspaceCache = null;
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const rad2deg = r => r * 180 / Math.PI;
+const deg2rad = d => d * Math.PI / 180;
+
+// Exact port of src/gait_engine.cpp evalSwingCurve
+function evalSwingCurve(curve, s) {
+  let sx = s, sz = Math.sin(s * Math.PI);
+  if (curve === 1) {
+    sx = s * s * (3 - 2 * s);
+    sz = sz * sz;
+  } else if (curve === 2) {
+    sx = 0.5 - 0.5 * Math.cos(s * Math.PI);
+    sz = Math.pow(Math.max(0, sz), 1.5);
+  } else if (curve === 3) {
+    sx = s * s * s * (s * (s * 6 - 15) + 10);
+    sz = sz * sz * sz;
+  } else if (curve === 4) {
+    const t = 2 * Math.PI * s;
+    sx = s - Math.sin(t) / (2 * Math.PI);
+    sz = 0.5 * (1 - Math.cos(t));
+  }
+  return [sx, sz];
+}
+
+// Exact port of src/kinematics.cpp solveLegIK
+function solveLegIK(footX, footY) {
+  let fx = footX, fy = footY;
+  let D = Math.hypot(fx, fy);
+  const minD = Math.abs(L.femur - L.tibia) + 0.5;
+  const maxD = (L.femur + L.tibia) - 0.5;
+  let reachClamp = false;
+  if (D > maxD || D < minD) {
+    reachClamp = true;
+    const cD = clamp(D, minD, maxD);
+    fx *= cD / D; fy *= cD / D; D = cD;
+  }
+  const alpha = Math.atan2(fy, fx);
+  const cosBeta = clamp((L.femur*L.femur + D*D - L.tibia*L.tibia) / (2 * L.femur * D), -1, 1);
+  const tf = alpha + Math.acos(cosBeta);
+  const Kx = L.femur * Math.cos(tf), Ky = L.femur * Math.sin(tf);
+  const tt = Math.atan2(fy - Ky, fx - Kx);
+  const Cx = Kx - L.cowbell * Math.cos(tt), Cy = Ky - L.cowbell * Math.sin(tt);
+  const dx = Cx - L.s2x, dy = Cy - L.s2y;
+  const dRaw = Math.hypot(dx, dy);
+  const minRod = Math.abs(L.rod - L.horn) + 0.5;
+  const maxRod = (L.horn + L.rod) - 0.5;
+  const rodClamp = (dRaw < minRod || dRaw > maxRod);
+  const d = clamp(dRaw, minRod, maxRod);
+  const gamma = Math.atan2(dy, dx);
+  const cosPhi = clamp((L.horn*L.horn + d*d - L.rod*L.rod) / (2 * L.horn * d), -1, 1);
+  const th = gamma + Math.acos(cosPhi);
+  const Hx = L.s2x + L.horn * Math.cos(th), Hy = L.s2y + L.horn * Math.sin(th);
+  const femDeg = 180 + rad2deg(tf);
+  const tibDeg = 45 + rad2deg(th);
+  const servoClamp = (femDeg < 0 || femDeg > 180 || tibDeg < 0 || tibDeg > 180);
+  return { femDeg, tibDeg, Kx, Ky, Cx, Cy, Hx, Hy, fx, fy, dRaw, minRod, maxRod, reachClamp, rodClamp, servoClamp };
+}
+
+// Forward kinematics from slewed (femDeg, tibDeg) -> actual 4-bar foot position!
+function solveForward4Bar(femDeg, tibDeg) {
+  const tf = deg2rad(femDeg - 180);
+  const th = deg2rad(tibDeg - 45);
+  const Kx = L.femur * Math.cos(tf), Ky = L.femur * Math.sin(tf);
+  const Hx = L.s2x + L.horn * Math.cos(th), Hy = L.s2y + L.horn * Math.sin(th);
+  // Circle intersection: center K radius L.cowbell, center H radius L.rod
+  const dx = Hx - Kx, dy = Hy - Ky;
+  const dist = Math.hypot(dx, dy);
+  const cDist = clamp(dist, Math.abs(L.rod - L.cowbell) + 0.01, L.rod + L.cowbell - 0.01);
+  const a = (L.cowbell*L.cowbell - L.rod*L.rod + cDist*cDist) / (2 * cDist);
+  const h = Math.sqrt(Math.max(0, L.cowbell*L.cowbell - a*a));
+  const mx = Kx + a * (dx / dist), my = Ky + a * (dy / dist);
+  // Pick the upper/right cowbell intersection (Cy > Ky or matching IK branch)
+  const c1x = mx + h * (-dy / dist), c1y = my + h * (dx / dist);
+  const c2x = mx - h * (-dy / dist), c2y = my - h * (dx / dist);
+  const Cx = (c1y >= c2y) ? c1x : c2x;
+  const Cy = (c1y >= c2y) ? c1y : c2y;
+  // Foot extends opposite cowbell through knee K
+  const ux = (Kx - Cx) / L.cowbell, uy = (Ky - Cy) / L.cowbell;
+  const fx = Kx + L.tibia * ux, fy = Ky + L.tibia * uy;
+  return { Kx, Ky, Hx, Hy, Cx, Cy, fx, fy };
+}
+
+function getParams() {
+  return {
+    initZ: parseFloat(document.getElementById("rInitZ").value),
+    initX: parseFloat(document.getElementById("rInitX").value),
+    stepH: parseFloat(document.getElementById("rStepH").value),
+    stride: parseFloat(document.getElementById("rStride").value),
+    throttle: parseFloat(document.getElementById("rThrottle").value) / 100.0,
+    airMs: parseFloat(document.getElementById("rAirMs").value),
+    stanceSpd: parseFloat(document.getElementById("rStanceSpd").value),
+    swingSpd: parseFloat(document.getElementById("rSwingSpd").value),
+    maxDuty: parseFloat(document.getElementById("rDuty").value) / 100.0,
+  };
+}
+
+function computeGaitTiming(p) {
+  const isTrot = (gaitMode === "TROT");
+  const speedFactor = clamp(p.stanceSpd / 300.0, 0.25, 2.5);
+  const cmdFactor = clamp(p.throttle, 0.25, 1.0);
+  const baseHz = isTrot ? 1.30 : 0.85;
+  const cycleHz = baseHz * speedFactor * cmdFactor;
+  const maxSwingDuty = isTrot ? clamp(p.maxDuty, 0.20, 0.50) : 0.25;
+  const swingDuty = clamp((p.airMs / 1000.0) * cycleHz, 0.06, maxSwingDuty);
+  const actualAirMs = (swingDuty / cycleHz) * 1000.0;
+  return { isTrot, cycleHz, swingDuty, maxSwingDuty, actualAirMs };
+}
+
+function sampleFootTarget(p, timing, legPhase) {
+  const halfStride = 0.5 * p.stride * p.throttle;
+  let gx = 0, gz = 0, inSwing = false;
+  if (legPhase < timing.swingDuty) {
+    inSwing = true;
+    const s = legPhase / timing.swingDuty;
+    const [sx, sz] = evalSwingCurve(swingCurve, s);
+    gx = -halfStride + (2 * halfStride) * sx;
+    gz = p.stepH * sz;
+  } else {
+    const s = (legPhase - timing.swingDuty) / (1 - timing.swingDuty);
+    gx = halfStride - (2 * halfStride) * s;
+    gz = 0;
+  }
+  const legX = p.initX + gx;
+  const legZ = clamp(p.initZ + gz, -135, -45);
+  return { legX, legZ, inSwing };
+}
+
+// Precompute one full steady-state cycle at 50Hz (exact firmware ServoDriver slew behavior!)
+function simulateFullCycle(p, timing) {
+  const dt = 0.02; // 50Hz ESP32 loop
+  const cycleSec = 1.0 / timing.cycleHz;
+  const steps = Math.max(24, Math.min(240, Math.round(cycleSec / dt)));
+  const stepPhase = 1.0 / steps;
+  // Run 2 full cycles so slewed state converges to steady-state periodic loop
+  let curFem = 130, curTib = 140;
+  const samples = [];
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < steps; i++) {
+      const ph = i * stepPhase;
+      const ft = sampleFootTarget(p, timing, ph);
+      // Remember solveLegIK takes (-legX, legZ) (assuming neutral Y = L_COXA so L_p = |legZ|)
+      const ik = solveLegIK(-ft.legX, ft.legZ);
+      const effSpd = ft.inSwing ? p.swingSpd : p.stanceSpd;
+      const maxStep = effSpd * (cycleSec / steps);
+      if (pass === 0 && i === 0) { curFem = ik.femDeg; curTib = ik.tibDeg; }
+      const dF = ik.femDeg - curFem;
+      const dT = ik.tibDeg - curTib;
+      curFem += clamp(dF, -maxStep, maxStep);
+      curTib += clamp(dT, -maxStep, maxStep);
+      if (pass === 1) {
+        const fk = solveForward4Bar(clamp(curFem, 0, 180), clamp(curTib, 0, 180));
+        samples.push({
+          ph, inSwing: ft.inSwing,
+          targetX: -ft.legX, targetY: ft.legZ,
+          ik,
+          slewFem: curFem, slewTib: curTib,
+          actualX: fk.fx, actualY: fk.fy,
+          lagDeg: Math.max(Math.abs(ik.femDeg - curFem), Math.abs(ik.tibDeg - curTib))
+        });
+      }
+    }
+  }
+  return samples;
+}
+
+function buildWorkspaceCache() {
+  const pts = [];
+  const step = 4;
+  for (let x = -90; x <= 90; x += step) {
+    for (let y = -150; y <= -25; y += step) {
+      const ik = solveLegIK(x, y);
+      if (!ik.reachClamp && !ik.rodClamp && !ik.servoClamp) {
+        pts.push([x, y]);
+      }
+    }
+  }
+  workspaceCache = pts;
+}
+
+// ============================================================================
+// Render Canvas 1: Side View 4-Bar Leg + Workspace + Swing Arch Loop
+// ============================================================================
+function drawLegCanvas(p, timing, cycleSamples) {
+  const cv = document.getElementById("cvLeg");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const scale = (L.femur < 65) ? 2.85 : 2.05;
+  const ox = W * 0.48;
+  const oy = 115;
+  const toPx = (mmX, mmY) => [ox + mmX * scale, oy - mmY * scale];
+
+  // Grid
+  ctx.strokeStyle = "#141d33"; ctx.lineWidth = 1;
+  for (let g = -120; g <= 120; g += 20) {
+    const [gx] = toPx(g, 0);
+    ctx.beginPath(); ctx.moveTo(gx, 12); ctx.lineTo(gx, H - 14); ctx.stroke();
+  }
+  for (let g = -150; g <= 40; g += 20) {
+    const [, gy] = toPx(0, g);
+    ctx.beginPath(); ctx.moveTo(12, gy); ctx.lineTo(W - 12, gy); ctx.stroke();
+  }
+
+  // Safe 4-Bar Workspace Envelope (green dots)
+  if (!workspaceCache) buildWorkspaceCache();
+  ctx.fillStyle = "rgba(34, 197, 94, 0.14)";
+  const boxSz = Math.ceil(4 * scale);
+  for (const [wx, wy] of workspaceCache) {
+    const [px, py] = toPx(wx, wy);
+    ctx.fillRect(px - boxSz/2, py - boxSz/2, boxSz, boxSz);
+  }
+
+  // Ground line at initZ
+  const [, groundPy] = toPx(0, p.initZ);
+  ctx.strokeStyle = "#475569"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, groundPy); ctx.lineTo(W - 16, groundPy); ctx.stroke();
+  ctx.fillStyle = "#64748b"; ctx.font = "11px monospace";
+  ctx.fillText(`GROUND (initZ = ${p.initZ} mm)`, 18, groundPy + 16);
+  ctx.fillText("<- FRONT OF ROBOT (-X)", 18, 22);
+  ctx.fillText("REAR (+X) ->", W - 102, 22);
+
+  // Target D-Loop (dashed cyan for swing, green for stance)
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < cycleSamples.length; i++) {
+    const a = cycleSamples[i];
+    const b = cycleSamples[(i + 1) % cycleSamples.length];
+    const p1 = toPx(a.targetX, a.targetY);
+    const p2 = toPx(b.targetX, b.targetY);
+    ctx.strokeStyle = (a.ik.rodClamp || a.ik.reachClamp || a.ik.servoClamp)
+      ? "#ef4444"
+      : (a.inSwing ? "#38bdf8" : "#22c55e");
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Actual Slewed Foot Path (solid glowing yellow!)
+  ctx.strokeStyle = "#facc15"; ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  cycleSamples.forEach((s, idx) => {
+    const pt = toPx(s.actualX, s.actualY);
+    if (idx === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+  });
+  ctx.closePath();
+  ctx.stroke();
+
+  // Pick current frame from cycleSamples matching `phase`
+  const curIdx = Math.min(cycleSamples.length - 1, Math.floor(phase * cycleSamples.length));
+  const cur = cycleSamples[curIdx];
+  const fk = solveForward4Bar(clamp(cur.slewFem, 0, 180), clamp(cur.slewTib, 0, 180));
+
+  const pS1 = toPx(0, 0);
+  const pS2 = toPx(L.s2x, L.s2y);
+  const pK  = toPx(fk.Kx, fk.Ky);
+  const pF  = toPx(fk.fx, fk.fy);
+  const pC  = toPx(fk.Cx, fk.Cy);
+  const pH  = toPx(fk.Hx, fk.Hy);
+  const pTgt = toPx(cur.targetX, cur.targetY);
+
+  // Chassis bar S1 -> S2
+  ctx.strokeStyle = "#64748b"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(pS1[0], pS1[1]); ctx.lineTo(pS2[0], pS2[1]); ctx.stroke();
+
+  // 5-Bar Mechanism (Actual Slewed Position!)
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(pS1[0], pS1[1]); ctx.lineTo(pK[0], pK[1]); ctx.stroke();
+  ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pF[0], pF[1]); ctx.stroke();
+  ctx.strokeStyle = "#f97316"; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(pK[0], pK[1]); ctx.lineTo(pC[0], pC[1]); ctx.stroke();
+  ctx.strokeStyle = "#ec4899"; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(pS2[0], pS2[1]); ctx.lineTo(pH[0], pH[1]); ctx.stroke();
+  ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 3.5;
+  ctx.beginPath(); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(pC[0], pC[1]); ctx.stroke();
+
+  // Joint pins
+  for (const [pt, col, r] of [
+    [pS1, "#38bdf8", 7], [pS2, "#ec4899", 7], [pK, "#e2e8f0", 5],
+    [pC, "#f97316", 5], [pH, "#f59e0b", 5], [pF, "#facc15", 6]
+  ]) {
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Target crosshair dot (shows lag gap between commanded foot and actual slewed foot!)
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(pTgt[0], pTgt[1], 7, 0, Math.PI * 2); ctx.stroke();
+
+  // Phase badge
+  const phLbl = cur.inSwing ? "SWING (IN AIR)" : "STANCE (PUSHING GROUND)";
+  ctx.fillStyle = cur.inSwing ? "#38bdf8" : "#22c55e";
+  ctx.font = "bold 12px monospace";
+  ctx.fillText(`Phase ${(phase*100).toFixed(0)}% | ${phLbl}`, 18, 42);
+
+  // Measure cycle-wide health stats
+  const anyRod   = cycleSamples.some(s => s.ik.rodClamp);
+  const anyReach = cycleSamples.some(s => s.ik.reachClamp);
+  const anySrv   = cycleSamples.some(s => s.ik.servoClamp);
+  const maxLag   = Math.max(...cycleSamples.map(s => s.lagDeg));
+  const minFem   = Math.min(...cycleSamples.map(s => s.ik.femDeg));
+  const maxFem   = Math.max(...cycleSamples.map(s => s.ik.femDeg));
+  const minTib   = Math.min(...cycleSamples.map(s => s.ik.tibDeg));
+  const maxTib   = Math.max(...cycleSamples.map(s => s.ik.tibDeg));
+  const actualLift = Math.max(...cycleSamples.map(s => s.actualY)) - Math.min(...cycleSamples.map(s => s.actualY));
+
+  const tagH = document.getElementById("tagHealth");
+  if (anyRod || anyReach || anySrv) {
+    tagH.className = "tag bad";
+    tagH.textContent = (anyRod ? "ROD_CLAMP! " : "") + (anyReach ? "REACH_LIMIT! " : "") + (anySrv ? "SERVO_180!" : "");
+  } else if (maxLag > 8) {
+    tagH.className = "tag warn";
+    tagH.textContent = `SLEW LAG (${maxLag.toFixed(0)}°) — Raise Swing Speed or Air Time!`;
+  } else {
+    tagH.className = "tag ok";
+    tagH.textContent = "IK & SLEW HEALTHY";
+  }
+
+  document.getElementById("tagLag").textContent = `Max Slew Lag: ${maxLag.toFixed(1)}°`;
+  document.getElementById("tagLag").className = "tag " + (maxLag > 8 ? "warn" : "ok");
+
+  document.getElementById("statusStrip").innerHTML =
+    `<b>Cycle Range:</b> Femur [${minFem.toFixed(1)}°..${maxFem.toFixed(1)}°] | Tibia [${minTib.toFixed(1)}°..${maxTib.toFixed(1)}°] | ` +
+    `<b>Actual Foot Lift:</b> ${actualLift.toFixed(1)} mm (Target: ${p.stepH} mm)<br>` +
+    `<b>Current Frame:</b> Target=(${(-cur.targetX).toFixed(1)}, ${cur.targetY.toFixed(1)}) | ` +
+    `Rod d=${cur.ik.dRaw.toFixed(1)} mm (valid ${cur.ik.minRod.toFixed(1)}..${cur.ik.maxRod.toFixed(1)}) | ` +
+    `Slew Lag=${cur.lagDeg.toFixed(1)}°`;
+}
+
+// ============================================================================
+// Render Canvas 2: 4-Leg Gait Phase Timeline
+// ============================================================================
+function drawTimeline(p, timing) {
+  const cv = document.getElementById("cvTimeline");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const offsets = timing.isTrot ? [0.00, 0.50, 0.50, 0.00] : [0.00, 0.50, 0.75, 0.25];
+  const names   = ["FL", "FR", "RL", "RR"];
+  const lx = 48, rx = W - 18, bw = rx - lx;
+
+  document.getElementById("tagTiming").textContent =
+    `Cycle: ${timing.cycleHz.toFixed(2)}Hz (${(1000/timing.cycleHz).toFixed(0)}ms) | Air: ${timing.actualAirMs.toFixed(0)}ms (${(timing.swingDuty*100).toFixed(0)}%)`;
+
+  // Highlight 4-Foot Ground Overlap regions
+  for (let px = 0; px < bw; px += 2) {
+    const ph = px / bw;
+    const anyAir = offsets.some(off => ((ph + off) % 1.0) < timing.swingDuty);
+    if (!anyAir) {
+      ctx.fillStyle = "rgba(34, 197, 94, 0.13)";
+      ctx.fillRect(lx + px, 18, 2, H - 44);
+    }
+  }
+
+  names.forEach((n, idx) => {
+    const y = 26 + idx * 36;
+    ctx.fillStyle = "#94a3b8"; ctx.font = "bold 12px monospace";
+    ctx.fillText(n, 14, y + 17);
+
+    // Base stance track
+    ctx.fillStyle = "#162038";
+    ctx.fillRect(lx, y, bw, 22);
+    ctx.strokeStyle = "#2a395e"; ctx.lineWidth = 1;
+    ctx.strokeRect(lx, y, bw, 22);
+
+    // Swing bar(s) where ((ph + off) % 1) < swingDuty
+    const startPh = (1.0 - offsets[idx]) % 1.0;
+    const endPh = startPh + timing.swingDuty;
+    const drawSeg = (a, b) => {
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(lx + a * bw, y + 2, (b - a) * bw, 18);
+    };
+    if (endPh <= 1.0) {
+      drawSeg(startPh, endPh);
+    } else {
+      drawSeg(startPh, 1.0);
+      drawSeg(0.0, endPh - 1.0);
+    }
+
+    // Active status dot
+    const legPh = (phase + offsets[idx]) % 1.0;
+    const inAir = legPh < timing.swingDuty;
+    ctx.fillStyle = inAir ? "#38bdf8" : "#22c55e";
+    ctx.beginPath(); ctx.arc(36, y + 11, 4, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Playhead line
+  const curX = lx + phase * bw;
+  ctx.strokeStyle = "#facc15"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(curX, 14); ctx.lineTo(curX, H - 22); ctx.stroke();
+
+  ctx.fillStyle = "#94a3b8"; ctx.font = "11px monospace";
+  ctx.fillText("Blue = Swing (Air)   |   Green Shaded Band = All 4 Feet Planted (Stability Overlap)", lx, H - 8);
+}
+
+// ============================================================================
+// Render Canvas 3: Servo Target vs Actual Slewed Angle Waveforms
+// ============================================================================
+function drawAngles(cycleSamples) {
+  const cv = document.getElementById("cvAngles");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const lx = 44, rx = W - 16, ty = 18, by = H - 26;
+  const bw = rx - lx, bh = by - ty;
+  const angToY = a => by - (clamp(a, -10, 195) + 10) / 205 * bh;
+
+  // 0 and 180 servo limit lines
+  for (const [deg, col, lbl] of [[180, "#ef4444", "180°"], [90, "#334155", "90°"], [0, "#ef4444", "0°"]]) {
+    const yy = angToY(deg);
+    ctx.strokeStyle = col; ctx.lineWidth = (deg === 90 ? 1 : 1.5);
+    ctx.setLineDash(deg === 90 ? [3, 3] : []);
+    ctx.beginPath(); ctx.moveTo(lx, yy); ctx.lineTo(rx, yy); ctx.stroke();
+    ctx.fillStyle = (deg === 90 ? "#64748b" : "#f87171");
+    ctx.font = "10px monospace";
+    ctx.fillText(lbl, 8, yy + 4);
+  }
+  ctx.setLineDash([]);
+
+  function plot(getter, color, dashed) {
+    ctx.strokeStyle = color; ctx.lineWidth = dashed ? 1.5 : 2.5;
+    ctx.setLineDash(dashed ? [4, 3] : []);
+    ctx.beginPath();
+    cycleSamples.forEach((s, idx) => {
+      const px = lx + s.ph * bw;
+      const py = angToY(getter(s));
+      if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  plot(s => s.ik.femDeg, "#38bdf8", true);
+  plot(s => s.slewFem,   "#38bdf8", false);
+  plot(s => s.ik.tibDeg, "#ec4899", true);
+  plot(s => s.slewTib,   "#ec4899", false);
+
+  // Playhead
+  const curX = lx + phase * bw;
+  ctx.strokeStyle = "#facc15"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(curX, ty); ctx.lineTo(curX, by); ctx.stroke();
+
+  ctx.fillStyle = "#94a3b8"; ctx.font = "11px monospace";
+  ctx.fillText("Cyan: Femur° (dashed=target, solid=slewed)   |   Pink: Tibia°", lx, H - 7);
+}
+
+// ============================================================================
+// UI Plumbing & Main Loop
+// ============================================================================
+function syncLabels() {
+  const p = getParams();
+  document.getElementById("vInitZ").textContent     = `${p.initZ.toFixed(0)} mm`;
+  document.getElementById("vInitX").textContent     = `${p.initX.toFixed(1)} mm`;
+  document.getElementById("vStepH").textContent     = `${p.stepH.toFixed(0)} mm`;
+  document.getElementById("vStride").textContent    = `${p.stride.toFixed(0)} mm`;
+  document.getElementById("vThrottle").textContent  = `${Math.round(p.throttle * 100)}%`;
+  document.getElementById("vAirMs").textContent     = `${p.airMs.toFixed(0)} ms`;
+  document.getElementById("vStanceSpd").textContent = `${p.stanceSpd.toFixed(0)} °/s`;
+  document.getElementById("vSwingSpd").textContent  = `${p.swingSpd.toFixed(0)} °/s`;
+  document.getElementById("vDuty").textContent      = `${Math.round(p.maxDuty * 100)}%`;
+  document.getElementById("vPhase").textContent     = phase.toFixed(2);
+  document.getElementById("rPhase").value           = phase;
+}
+
+function loadPreset(key) {
+  const pr = PRESETS[key];
+  L = { ...pr };
+  workspaceCache = null;
+  document.getElementById("rInitZ").value     = pr.initZ;
+  document.getElementById("rInitX").value     = pr.initX;
+  document.getElementById("rStepH").value     = pr.stepH;
+  document.getElementById("rStride").value    = pr.stride;
+  document.getElementById("rStanceSpd").value = pr.stanceSpd;
+  document.getElementById("rSwingSpd").value  = pr.swingSpd;
+  document.getElementById("rAirMs").value     = pr.airMs;
+  document.getElementById("rDuty").value      = pr.duty;
+  setCurve(pr.curve);
+  document.getElementById("preMG90S").className  = "btn" + (key === "mg90s"  ? " active" : "");
+  document.getElementById("preMG996R").className = "btn" + (key === "mg996r" ? " active" : "");
+  renderFrame();
+}
+
+function setGait(m) {
+  gaitMode = m;
+  document.getElementById("btnTrot").className = "btn" + (m === "TROT" ? " active-g" : "");
+  document.getElementById("btnWalk").className = "btn" + (m === "WALK" ? " active-g" : "");
+  renderFrame();
+}
+
+function setCurve(idx) {
+  swingCurve = idx;
+  for (let i = 0; i < 5; i++) {
+    document.getElementById("cv" + i).className = "btn" + (i === idx ? " active" : "");
+  }
+  renderFrame();
+}
+
+function togglePlay() {
+  playing = !playing;
+  document.getElementById("btnPlay").textContent = playing ? "Pause" : "Play";
+}
+
+function setSlowMo(s) {
+  slowMo = s;
+  document.getElementById("spd01").className = "btn" + (s === 0.15 ? " active-p" : "");
+  document.getElementById("spd05").className = "btn" + (s === 0.5  ? " active-p" : "");
+  document.getElementById("spd10").className = "btn" + (s === 1.0  ? " active-p" : "");
+}
+
+function onParam() { renderFrame(); }
+function onScrub() {
+  playing = false;
+  document.getElementById("btnPlay").textContent = "Play";
+  phase = parseFloat(document.getElementById("rPhase").value);
+  renderFrame();
+}
+
+function renderFrame() {
+  syncLabels();
+  const p = getParams();
+  const timing = computeGaitTiming(p);
+  const samples = simulateFullCycle(p, timing);
+  drawLegCanvas(p, timing, samples);
+  drawTimeline(p, timing);
+  drawAngles(samples);
+}
+
+loadPreset("mg90s");
+let lastTs = performance.now();
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000);
+  lastTs = ts;
+  if (playing) {
+    const p = getParams();
+    const timing = computeGaitTiming(p);
+    phase = (phase + timing.cycleHz * dt * slowMo) % 1.0;
+    renderFrame();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

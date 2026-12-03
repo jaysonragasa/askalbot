@@ -283,7 +283,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <span>ASKAL-BOT 3DOF (4-BAR MG996R @ 6V)</span>
   </div>
   <div class="telemetry">
-    <span class="badge ok" id="statMode">MODE: TROT</span>
+    <span class="badge" id="statId" style="border-color:#38bdf8;color:#38bdf8;">ID: ----</span>
+    <span class="badge ok" id="statMode">MODE: DISARMED</span>
   </div>
   <div class="nav-tabs">
     <button class="tab-btn active" onclick="switchPage('control', this)">Controller &amp; Pose</button>
@@ -297,8 +298,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <!-- ==================== PAGE 1: CONTROLLER & INITIAL POSE ==================== -->
   <div id="page-control" class="page active">
     <div class="mode-bar">
-      <button class="btn active-mode" id="btnModeTrot" onclick="setMode('TROT')">TROT GAIT (Default)</button>
-      <button class="btn" id="btnModeWalk" onclick="setMode('WALK')">WALK GAIT (4-Beat)</button>
+      <button class="btn danger" id="btnArmToggle" onclick="toggleArm()">ARM ROBOT (PWM ON)</button>
+      <button class="btn" id="btnModeTrot" onclick="setMode('TROT')">TROT GAIT</button>
+      <button class="btn" id="btnModeWalk" onclick="setMode('WALK')">WALK GAIT</button>
       <button class="btn" id="btnModeStand" onclick="setMode('STAND')">STAND POSE</button>
       <button class="btn" id="btnModeSleep" onclick="setMode('SLEEP')">SLEEP POSE</button>
       <button class="btn warn" id="btnModeCalib" onclick="setMode('CALIB')">90&deg; ZERO LOCK</button>
@@ -506,6 +508,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
               <input type="range" id="rngS2Y" min="-50" max="50" step="0.1" value="20.0" oninput="updateLinkageSliders()" style="flex:1;">
             </div>
           </div>
+          <div class="slider-row">
+            <div class="slider-header"><span>BODY LENGTH / WIDTH (Hip-to-Hip)</span><span class="slider-val">L:<span id="valBodyL">243.0</span> / W:<span id="valBodyW">133.2</span> mm</span></div>
+            <div style="display:flex;gap:8px;">
+              <input type="range" id="rngBodyL" min="80" max="400" step="0.5" value="243.0" oninput="updateLinkageSliders()" style="flex:1;">
+              <input type="range" id="rngBodyW" min="50" max="280" step="0.5" value="133.2" oninput="updateLinkageSliders()" style="flex:1;">
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -711,10 +720,42 @@ function resetAllTestAnglesTo90() {
     .catch(() => {});
 }
 
+let robotArmed = false;
+
+function toggleArm() {
+  const next = robotArmed ? 0 : 1;
+  fetch('/api/arm?armed=' + next, { method: 'POST' })
+    .then(r => r.json())
+    .then(d => {
+      updateArmUI(!!d.armed, !!d.disarming);
+      if (d.mode) updateModeUI(d.mode);
+    })
+    .catch(() => {});
+}
+
+function updateArmUI(armed, disarming) {
+  robotArmed = armed;
+  const btn = document.getElementById('btnArmToggle');
+  if (!btn) return;
+  if (disarming) {
+    btn.textContent = 'DISARMING (FOLDING)...';
+    btn.className = 'btn warn';
+  } else if (armed) {
+    btn.textContent = 'DISARM (FOLD & PWM OFF)';
+    btn.className = 'btn success';
+  } else {
+    btn.textContent = 'ARM ROBOT (PWM ON)';
+    btn.className = 'btn danger';
+  }
+}
+
 function setMode(mode) {
   fetch('/api/mode?mode=' + encodeURIComponent(mode), { method: 'POST' })
     .then(r => r.json())
-    .then(d => updateModeUI(d.mode))
+    .then(d => {
+      if (d.armed !== undefined) updateArmUI(!!d.armed, false);
+      updateModeUI(d.mode);
+    })
     .catch(() => {});
 }
 
@@ -906,7 +947,9 @@ function getLinkageParams() {
     rod: parseFloat(document.getElementById('rngLRod').value) || 100.0,
     cowbell: parseFloat(document.getElementById('rngLCowbell').value) || 45.1,
     s2x: parseFloat(document.getElementById('rngS2X').value) || 20.0,
-    s2y: parseFloat(document.getElementById('rngS2Y').value) || 20.0
+    s2y: parseFloat(document.getElementById('rngS2Y').value) || 20.0,
+    bodyL: parseFloat(document.getElementById('rngBodyL').value) || 243.0,
+    bodyW: parseFloat(document.getElementById('rngBodyW').value) || 133.2
   };
 }
 
@@ -1041,6 +1084,8 @@ function updateLinkageSliders() {
   document.getElementById('valLCowbell').textContent = p.cowbell.toFixed(1);
   document.getElementById('valS2X').textContent = p.s2x.toFixed(1);
   document.getElementById('valS2Y').textContent = p.s2y.toFixed(1);
+  document.getElementById('valBodyL').textContent = p.bodyL.toFixed(1);
+  document.getElementById('valBodyW').textContent = p.bodyW.toFixed(1);
   drawLinkageDiagram();
 
   clearTimeout(linkageTimer);
@@ -1051,7 +1096,7 @@ function updateLinkageSliders() {
 }
 
 function resetLinkageDefaults() {
-  const defs = { rngLCoxa: 26.53, rngLFemur: 80.0, rngLTibia: 88.0, rngLHorn: 26.0, rngLRod: 100.0, rngLCowbell: 45.1, rngS2X: 20.0, rngS2Y: 20.0 };
+  const defs = { rngLCoxa: 26.53, rngLFemur: 80.0, rngLTibia: 88.0, rngLHorn: 26.0, rngLRod: 100.0, rngLCowbell: 45.1, rngS2X: 20.0, rngS2Y: 20.0, rngBodyL: 243.0, rngBodyW: 133.2 };
   Object.entries(defs).forEach(([id, v]) => { document.getElementById(id).value = v; });
   updateLinkageSliders();
 }
@@ -1226,6 +1271,11 @@ function fetchInitialConfig() {
   fetch('/api/config')
     .then(r => r.json())
     .then(d => {
+      if (d.id) {
+        const idEl = document.getElementById('statId');
+        if (idEl) idEl.textContent = 'ID: ' + d.id + (d.boundTo ? ' [BND]' : ' [FREE]');
+      }
+      if (d.armed !== undefined) updateArmUI(!!d.armed, !!d.disarming);
       updateModeUI(d.mode);
       document.getElementById('rngInitX').value = d.initX;
       document.getElementById('rngInitY').value = d.initY;
@@ -1274,6 +1324,8 @@ function fetchInitialConfig() {
         document.getElementById('rngLCowbell').value = d.linkage.cowbell;
         document.getElementById('rngS2X').value = d.linkage.s2x;
         document.getElementById('rngS2Y').value = d.linkage.s2y;
+        if (d.linkage.bodyL !== undefined) document.getElementById('rngBodyL').value = d.linkage.bodyL;
+        if (d.linkage.bodyW !== undefined) document.getElementById('rngBodyW').value = d.linkage.bodyW;
         document.getElementById('valLCoxa').textContent = (+d.linkage.coxa).toFixed(2);
         document.getElementById('valLFemur').textContent = (+d.linkage.femur).toFixed(1);
         document.getElementById('valLTibia').textContent = (+d.linkage.tibia).toFixed(1);
@@ -1282,6 +1334,8 @@ function fetchInitialConfig() {
         document.getElementById('valLCowbell').textContent = (+d.linkage.cowbell).toFixed(1);
         document.getElementById('valS2X').textContent = (+d.linkage.s2x).toFixed(1);
         document.getElementById('valS2Y').textContent = (+d.linkage.s2y).toFixed(1);
+        if (d.linkage.bodyL !== undefined) document.getElementById('valBodyL').textContent = (+d.linkage.bodyL).toFixed(1);
+        if (d.linkage.bodyW !== undefined) document.getElementById('valBodyW').textContent = (+d.linkage.bodyW).toFixed(1);
       }
       drawLinkageDiagram();
 
@@ -1294,7 +1348,17 @@ function fetchInitialConfig() {
 window.addEventListener('DOMContentLoaded', () => {
   fetchInitialConfig();
   setInterval(() => {
-    fetch('/api/ping').catch(() => {});
+    fetch('/api/ping')
+      .then(r => r.json())
+      .then(d => {
+        if (d.id) {
+          const idEl = document.getElementById('statId');
+          if (idEl) idEl.textContent = 'ID: ' + d.id + (d.boundTo ? ' [BND]' : ' [FREE]');
+        }
+        if (d.armed !== undefined) updateArmUI(!!d.armed, !!d.disarming);
+        if (d.mode) updateModeUI(d.mode);
+      })
+      .catch(() => {});
   }, 1000);
 });
 </script>

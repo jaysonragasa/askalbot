@@ -1,0 +1,339 @@
+#pragma once
+
+#include <Arduino.h>
+#include <math.h>
+
+// -----------------------------------------------------------------------------
+// Hardware & System Constants
+// -----------------------------------------------------------------------------
+constexpr int NUM_LEGS   = 4;
+constexpr int NUM_JOINTS = 3;
+
+// Separate or Shared Hardware I2C Buses on ESP32-S3 SuperMini:
+// - Set OLED pins to (6, 7) for old hardware (shared Wire bus with PCA9685)
+// - Set OLED pins to (4, 5) for new hardware (dedicated Wire1 bus on Core 0)
+constexpr int PCA_SDA_PIN  = 6;
+constexpr int PCA_SCL_PIN  = 7;
+constexpr int OLED_SDA_PIN = 4;
+constexpr int OLED_SCL_PIN = 5;
+constexpr bool SHARED_I2C_BUS = (PCA_SDA_PIN == OLED_SDA_PIN && PCA_SCL_PIN == OLED_SCL_PIN);
+
+constexpr uint16_t SERVO_FREQ = 50; // 50 Hz analog MG996R / MG90S servo frequency
+constexpr uint16_t DISCOVERY_UDP_PORT = 4210; // LAN UDP fleet discovery port
+constexpr unsigned long CONTROLLER_TIMEOUT_MS = 2500; // Dead-Man's Switch timeout
+constexpr unsigned long DISARM_FOLD_TIMEOUT_MS = 2200; // Max wait for SLEEP fold before PWM cut
+constexpr int UPDATE_INTERVAL_MS = 20; // Fixed 50 Hz kinematics & servo loop
+
+// Chassis Dimensions (mm)
+constexpr float BODY_LENGTH = 243.0f; // Front-to-rear hip distance
+constexpr float BODY_WIDTH  = 133.2f; // Left-to-right hip distance
+
+// -----------------------------------------------------------------------------
+// Enums & Pure Math Helpers
+// -----------------------------------------------------------------------------
+enum LegDegreesOfFreedom {
+    DOF_1,
+    DOF_2,
+    DOF_3
+};
+
+enum LinkageType {
+    LINKAGE_SERIAL,
+    LINKAGE_PARALLEL
+};
+
+enum RobotMode {
+    MODE_DISARMED,
+    MODE_STAND,
+    MODE_WALK,
+    MODE_TROT,
+    MODE_SLEEP,
+    MODE_CALIB
+};
+
+inline float radToDeg(float rad) {
+    return rad * (180.0f / (float)M_PI);
+}
+
+inline float degToRad(float deg) {
+    return deg * ((float)M_PI / 180.0f);
+}
+
+inline const char *modeToString(RobotMode m) {
+    switch (m) {
+        case MODE_DISARMED: return "DISARMED";
+        case MODE_STAND:    return "STAND";
+        case MODE_WALK:     return "WALK";
+        case MODE_TROT:     return "TROT";
+        case MODE_SLEEP:    return "SLEEP";
+        case MODE_CALIB:    return "CALIB";
+        default:            return "DISARMED";
+    }
+}
+
+inline const char *modeToShortString(RobotMode m) {
+    switch (m) {
+        case MODE_DISARMED: return "DISRM";
+        case MODE_STAND:    return "STAND";
+        case MODE_WALK:     return "WALK ";
+        case MODE_TROT:     return "TROT ";
+        case MODE_SLEEP:    return "SLEEP";
+        case MODE_CALIB:    return "CALIB";
+        default:            return "DISRM";
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Cohesive Data Structures
+// -----------------------------------------------------------------------------
+struct ServoConfig {
+    uint8_t pin;
+    int minUs;
+    int maxUs;
+    float offset;
+    bool invert;
+};
+
+struct LegConfig {
+    ServoConfig coxa;
+    ServoConfig femur;
+    ServoConfig tibia;
+
+    ServoConfig &joint(int idx) {
+        if (idx == 0) return coxa;
+        if (idx == 1) return femur;
+        return tibia;
+    }
+
+    const ServoConfig &joint(int idx) const {
+        if (idx == 0) return coxa;
+        if (idx == 1) return femur;
+        return tibia;
+    }
+};
+
+struct LegAngles {
+    float bottomServoDeg; // Femur angle
+    float topServoDeg;    // Tibia horn angle
+    bool reachable;       // False if target is out of bounds or linkage binds
+};
+
+struct ServoRuntime {
+    float currentAngle; // Current slewed angle (deg, 90 = ZERO)
+    float targetAngle;  // Desired target angle from IK (deg, 90 = ZERO)
+    int lastPulseUs;    // Last microsecond pulse sent to PCA9685
+    bool moving;        // True if |targetAngle - currentAngle| > 0.15 deg
+};
+
+struct LinkageConfig {
+    float coxa       = 26.53f;      // Length of the shoulder joint sideways
+    float femur      = 80.0f;       // Upper leg (Femur)
+    float tibia      = 88.0f;       // Lower leg (Tibia)
+    float horn       = 26.0f;       // Tibia servo horn radius
+    float rod        = 100.0f;      // Pushrod length
+    float cowbell    = 45.1f;       // Cowbell length extending straight behind knee
+    float s2x        = 20.0f;       // Top servo X offset
+    float s2y        = 20.0f;       // Top servo Y offset
+    float bodyLength = BODY_LENGTH; // Front-to-rear hip distance (mm)
+    float bodyWidth  = BODY_WIDTH;  // Left-to-right hip distance (mm)
+};
+
+struct PoseConfig {
+    float initX = 15.0f;
+    float initY = 26.53f; // Neutral Coxa spread
+    float initZ = -95.0f; // Standing height
+
+    // Direct safe SLEEP servo parking angles (90 deg = ZERO reference)
+    float sleepCoxaDeg  = 90.0f;
+    float sleepFemurDeg = 145.0f;
+    float sleepTibiaDeg = 45.0f;
+};
+
+struct GaitConfig {
+    float servoSpeedDegPerSec = 300.0f; // Stance push speed
+    float swingSpeedDegPerSec = 450.0f; // Fast arch recovery speed
+    float trotSwingDuty       = 0.35f;  // Max fraction of trot cycle in air
+    float swingTimeMs         = 200.0f; // Throttle-independent fixed air time
+    int   swingCurve          = 1;      // 0=Linear, 1=Smoothstep, 2=Sine, 3=Quintic, 4=Cycloid
+    float inputEase           = 0.45f;  // Joystick & tilt smoothing (0.0..1.0)
+    float walkStepHeight      = 20.0f;  // mm foot lift height
+    float walkStrideLength    = 28.0f;  // mm full stride travel
+};
+
+struct ControlInput {
+    // Raw targets from Web UI / Handheld Controller (-1.0 to +1.0)
+    volatile float joyFwd      = 0.0f;
+    volatile float joyTurn     = 0.0f;
+    volatile float joyStrafe   = 0.0f;
+    volatile float joyPitch    = 0.0f;
+    volatile float joyRoll     = 0.0f;
+    volatile bool  stepInPlace = false;
+
+    // Low-pass smoothed runtime commands
+    float smoothFwd    = 0.0f;
+    float smoothTurn   = 0.0f;
+    float smoothStrafe = 0.0f;
+    float smoothPitch  = 0.0f;
+    float smoothRoll   = 0.0f;
+};
+
+struct RobotTelemetry {
+    volatile float loopHz         = 0.0f;
+    volatile float loopTimeMs     = 0.0f;
+    volatile bool  anyServoMoving = false;
+    bool   pcaConnected  = false;
+    bool   oledConnected = false;
+    bool   isOTAUpdating = false;
+    String activeIpStr   = "0.0.0.0";
+};
+
+struct BindingState {
+    char   robotId[8]        = "0000";   // 4-char uppercase hex ID from ESP32 eFuse MAC
+    String robotName         = "ASKAL";  // Friendly broadcast name (e.g. ASKAL-A3F9)
+    String boundControllerId = "";       // Empty = unbound/free; persisted in NVS when bound
+    bool   groupActive       = false;    // True when currently receiving ALL-fleet swarm commands
+    bool   selectedActive    = false;    // True when currently the active single target
+    unsigned long identifyUntilMs = 0;   // Non-zero when OLED identify-blink is active
+};
+
+// -----------------------------------------------------------------------------
+// Single Cohesive Robot State Container
+// -----------------------------------------------------------------------------
+struct RobotState {
+    LegDegreesOfFreedom currentDOF     = DOF_3;
+    LinkageType         currentLinkage = LINKAGE_PARALLEL;
+    volatile RobotMode  currentMode    = MODE_DISARMED; // Always boots safely DISARMED (PWM OFF)
+    volatile RobotMode  lastActiveGait = MODE_TROT;
+
+    // Arming & Soft-Disarm state
+    volatile bool armed            = false;
+    volatile bool disarmingPending = false;
+    unsigned long disarmStartMs    = 0;
+
+    BindingState   binding;
+    LinkageConfig  linkage;
+    PoseConfig     pose;
+    GaitConfig     gait;
+    ControlInput   input;
+    RobotTelemetry telemetry;
+
+    // 4 Legs x 3 Servos = 12 Servos (MG996R / MG90S)
+    // Grouped by 4-channel header blocks on the PCA9685 (spare pins: 3, 7, 11, 15)
+    LegConfig legs[NUM_LEGS] = {
+        // Leg 0: Front-Left (PCA9685 pins 8, 9, 10)
+        {{8, 500, 2500, 0.0f, false}, {9, 500, 2500, 0.0f, false}, {10, 500, 2590, 0.0f, false}},
+        // Leg 1: Front-Right (PCA9685 pins 0, 1, 2)
+        {{0, 500, 2500, 0.0f, false}, {1, 500, 2500, 0.0f, false}, {2, 500, 2500, 0.0f, false}},
+        // Leg 2: Rear-Left (PCA9685 pins 12, 13, 14)
+        {{12, 500, 2500, 0.0f, false}, {13, 500, 2500, 0.0f, false}, {14, 500, 2500, 0.0f, false}},
+        // Leg 3: Rear-Right (PCA9685 pins 4, 5, 6)
+        {{4, 500, 2500, 0.0f, false}, {5, 500, 2500, 0.0f, false}, {6, 500, 2500, 0.0f, false}}
+    };
+
+    ServoRuntime servoRuntime[NUM_LEGS][NUM_JOINTS];
+    float        calibAngle[NUM_LEGS][NUM_JOINTS];
+    bool         calibIgnoreOffset[NUM_LEGS][NUM_JOINTS];
+    bool         legInSwing[NUM_LEGS] = {false, false, false, false};
+    bool         gaitCurrentlyWalking = false;
+    float        gaitPhase            = 0.0f;
+    bool         forceServoRefresh    = true;
+
+    // Controller Heartbeat & Dead-Man's Switch Watchdog
+    volatile unsigned long lastControllerHeartbeatMs = 0;
+    volatile bool          controllerConnected       = false;
+
+    void initIdentity() {
+        uint64_t mac = ESP.getEfuseMac();
+        // Use the unique lower 16 bits of the factory-burned MAC (last 2 bytes in network order)
+        uint8_t b4 = (uint8_t)((mac >> 32) & 0xFF);
+        uint8_t b5 = (uint8_t)((mac >> 40) & 0xFF);
+        snprintf(binding.robotId, sizeof(binding.robotId), "%02X%02X", b4, b5);
+        binding.robotName = String("ASKAL-") + String(binding.robotId);
+    }
+
+    void initRuntime() {
+        initIdentity();
+        armed = false;
+        disarmingPending = false;
+        currentMode = MODE_DISARMED;
+
+        for (int i = 0; i < NUM_LEGS; i++) {
+            legInSwing[i] = false;
+            servoRuntime[i][0] = {pose.sleepCoxaDeg,  pose.sleepCoxaDeg,  -1, false};
+            servoRuntime[i][1] = {pose.sleepFemurDeg, pose.sleepFemurDeg, -1, false};
+            servoRuntime[i][2] = {pose.sleepTibiaDeg, pose.sleepTibiaDeg, -1, false};
+            for (int j = 0; j < NUM_JOINTS; j++) {
+                calibAngle[i][j]        = 90.0f;
+                calibIgnoreOffset[i][j] = false;
+            }
+        }
+        forceServoRefresh = true;
+    }
+
+    ServoConfig &getServoConfig(int legIdx, int jointIdx) {
+        return legs[legIdx].joint(jointIdx);
+    }
+
+    const ServoConfig &getServoConfig(int legIdx, int jointIdx) const {
+        return legs[legIdx].joint(jointIdx);
+    }
+
+    void zeroMotionInputs() {
+        input.joyFwd       = 0.0f;
+        input.joyTurn      = 0.0f;
+        input.joyStrafe    = 0.0f;
+        input.joyPitch     = 0.0f;
+        input.joyRoll      = 0.0f;
+        input.smoothFwd    = 0.0f;
+        input.smoothTurn   = 0.0f;
+        input.smoothStrafe = 0.0f;
+        input.smoothPitch  = 0.0f;
+        input.smoothRoll   = 0.0f;
+        input.stepInPlace  = false;
+    }
+
+    void touchHeartbeat() {
+        lastControllerHeartbeatMs = millis();
+        controllerConnected = true;
+    }
+
+    // Energize servos directly in SLEEP posture (Option 2: zero boot/arm jump; waits for R2: STAND)
+    void armIntoSleep() {
+        zeroMotionInputs();
+        for (int i = 0; i < NUM_LEGS; i++) {
+            legInSwing[i] = false;
+            servoRuntime[i][0] = {pose.sleepCoxaDeg,  pose.sleepCoxaDeg,  -1, false};
+            servoRuntime[i][1] = {pose.sleepFemurDeg, pose.sleepFemurDeg, -1, false};
+            servoRuntime[i][2] = {pose.sleepTibiaDeg, pose.sleepTibiaDeg, -1, false};
+        }
+        armed            = true;
+        disarmingPending = false;
+        currentMode      = MODE_SLEEP;
+        forceServoRefresh = true;
+    }
+
+    // Begin soft-disarm (fold gently into SLEEP, then ServoDriver cuts PWM off)
+    void beginSoftDisarm(unsigned long nowMs) {
+        zeroMotionInputs();
+        if (!armed) {
+            disarmingPending = false;
+            currentMode = MODE_DISARMED;
+            return;
+        }
+        currentMode      = MODE_SLEEP;
+        disarmingPending = true;
+        disarmStartMs    = nowMs;
+    }
+
+    void triggerEmergencyStopToStand() {
+        zeroMotionInputs();
+        if (!armed) {
+            currentMode = MODE_DISARMED;
+            return;
+        }
+        // If already sleeping/disarming, stay safely folded instead of standing up on disconnect
+        if (currentMode != MODE_SLEEP && !disarmingPending) {
+            currentMode = MODE_STAND;
+        }
+    }
+};
