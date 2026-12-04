@@ -4,6 +4,7 @@ import time
 import math
 
 from .base import BasePage
+from .idle_subpage import IdleSubPage
 from ..constants import SCREEN_W
 from askal_sim.sim_robot import SimRobot
 from askal_sim.world3d import World3D
@@ -13,11 +14,14 @@ from askal_sim.dance_sequencer import DanceSequencer
 
 class DancePage(BasePage):
     title = "6. DANCE"
-    allows_robot_control = True  # Streams live pose/paws when PHYSICAL LIVE is ON
+    allows_robot_control = True  # Streams live pose/paws or IDLE pet life when PHYSICAL LIVE is ON
     enable_virtual_mouse = True  # Virtual mouse cursor enabled for clicking tabs & buttons!
-    legend = "L-STK:MOUSE(Drag 3D:Lean) R-STK:TILT L1/R1/L2/R2:PAWS | L3:LIVE ROBOT | A:CLICK/CAP Y:PLAY"
+    legend = "Click Sub-Tab: DANCE/IDLE | L-STK:MOUSE R-STK:TILT | L3:LIVE ROBOT | A:CLICK/CAP Y:PLAY"
 
     def __init__(self):
+        self.sub_idx = 0  # 0 = DANCE STUDIO, 1 = IDLE (PET LIFE)
+        self.idle_sub = IdleSubPage()
+
         self.world = World3D()
         self.sim_robot = SimRobot(preset_idx=1)  # Starts MG90S Mini w/ BTM-CTR COG, auto-syncs to real bot!
         self.sim_robot.set_dance_mode(True)
@@ -74,10 +78,18 @@ class DancePage(BasePage):
         self.sim_robot.init_y = iy
         self.sim_robot.init_z = iz
 
+    def _switch_sub(self, app, new_idx):
+        if new_idx == self.sub_idx:
+            return
+        self.on_leave(app)
+        self.sub_idx = new_idx
+        app.sound.play_tick(2 if new_idx == 1 else 1)
+
     def on_leave(self, app):
         """Safety lock: disable physical mirror & zero any raised paws when leaving tab or E-Stopping."""
         self.physical_live = False
         self.sequencer.playing = False
+        self.idle_sub.on_leave(app)
         app.robot.set_control(0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
     def _toggle_physical_live(self, app):
@@ -183,6 +195,8 @@ class DancePage(BasePage):
         self.lean_y = round(-nx * 24.0, 1)
 
     def handle_input(self, app, dt, dpad_ready, dx, dy):
+        if self.sub_idx == 1:
+            return self.idle_sub.handle_input(app, dt, dpad_ready, dx, dy)
         now = time.time()
 
         # L3 = Toggle PHYSICAL LIVE PREVIEW (OFF: 3D Sim Only <-> ON: Real Robot Mirrors Instantly!)
@@ -306,6 +320,25 @@ class DancePage(BasePage):
         return False
 
     def render(self, app, gfx):
+        # Sub-tab bar (y = 68..90): DANCE STUDIO | IDLE (PET LIFE)
+        bar_x, bar_y, bar_w, bar_h = 14, 68, SCREEN_W - 28, 22
+        tab_w = (bar_w - 6) // 2
+        for i, title in enumerate(("DANCE STUDIO  (Keyframe Recorder)", "IDLE  (Autonomous Pet Life)")):
+            tx = bar_x + i * (tab_w + 6)
+            gfx.draw_interactive_button(
+                tx, bar_y, tab_w, bar_h, title,
+                active=(self.sub_idx == i),
+                active_bg=(213, 0, 249) if i == 0 else (0, 210, 245),
+                active_fg=(255, 255, 255) if i == 0 else (10, 14, 22),
+                idle_bg=(22, 28, 44),
+                font=gfx.font_small,
+                on_click=lambda idx=i: self._switch_sub(app, idx),
+            )
+
+        if self.sub_idx == 1:
+            self.idle_sub.render(app, gfx, top_y=96)
+            return
+
         self._ensure_renderer(gfx)
 
         now = time.time()
@@ -314,9 +347,10 @@ class DancePage(BasePage):
         self.renderer.cam.update(dt, self.sim_robot)
 
         # ---------------------------------------------------------------------
-        # 1. LEFT PANEL: Live 3D AskalBot & COG Viewport (14, 70, 346, 266)
+        # 1. LEFT PANEL: Live 3D AskalBot & COG Viewport (14, 96, 346, 242)
         # ---------------------------------------------------------------------
-        vx, vy, vw, vh = 14, 70, 346, 266
+        top_y = 96
+        vx, vy, vw, vh = 14, top_y, 346, 242
         self.renderer.set_viewport(vx + 1, vy + 1, vw - 2, vh - 2)
         self.renderer.render_scene(self.sim_robot, self.world, simple_studio=True)
 
@@ -388,79 +422,82 @@ class DancePage(BasePage):
         rw = SCREEN_W - 14 - rx  # 258 px
 
         # Prominent Clickable [L3] PHYSICAL LIVE Toggle Card
-        live_hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (rx, 70, rw, 44))
+        live_hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (rx, top_y, rw, 40))
         if self.physical_live:
             pulse = int(30 * abs(math.sin(now * 5.0)))
-            gfx.fill_rect(rx, 70, rw, 44, min(255, 195 + pulse), 48, 36)
-            gfx.draw_rect(rx, 70, rw, 44, 255, 214, 0, thickness=2)
-            gfx.render_text("[L3] PHYSICAL LIVE: ON!", rx + rw // 2, 84, gfx.font_btn, 255, 255, 255, align="center_both")
-            gfx.render_text("Real robot mirrors sticks & paws", rx + rw // 2, 103, gfx.font_small, 255, 235, 190, align="center_both")
+            gfx.fill_rect(rx, top_y, rw, 40, min(255, 195 + pulse), 48, 36)
+            gfx.draw_rect(rx, top_y, rw, 40, 255, 214, 0, thickness=2)
+            gfx.render_text("[L3] PHYSICAL LIVE: ON!", rx + rw // 2, top_y + 13, gfx.font_btn, 255, 255, 255, align="center_both")
+            gfx.render_text("Real robot mirrors sticks & paws", rx + rw // 2, top_y + 30, gfx.font_small, 255, 235, 190, align="center_both")
         else:
-            gfx.fill_rect(rx, 70, rw, 44, 32 if live_hov else 22, 46 if live_hov else 32, 72 if live_hov else 52)
+            gfx.fill_rect(rx, top_y, rw, 40, 32 if live_hov else 22, 46 if live_hov else 32, 72 if live_hov else 52)
             bd = (255, 214, 0) if live_hov else (0, 229, 255)
-            gfx.draw_rect(rx, 70, rw, 44, bd[0], bd[1], bd[2], thickness=2)
-            gfx.render_text("[L3] PHYSICAL LIVE: OFF", rx + rw // 2, 84, gfx.font_btn, 0, 229, 255, align="center_both")
-            gfx.render_text("Click or Press L3 to test on real bot", rx + rw // 2, 103, gfx.font_small, 170, 192, 220, align="center_both")
-        gfx.register_hotspot(rx, 70, rw, 44, on_click=lambda: self._toggle_physical_live(app))
+            gfx.draw_rect(rx, top_y, rw, 40, bd[0], bd[1], bd[2], thickness=2)
+            gfx.render_text("[L3] PHYSICAL LIVE: OFF", rx + rw // 2, top_y + 13, gfx.font_btn, 0, 229, 255, align="center_both")
+            gfx.render_text("Click or Press L3 to test on real bot", rx + rw // 2, top_y + 30, gfx.font_small, 170, 192, 220, align="center_both")
+        gfx.register_hotspot(rx, top_y, rw, 40, on_click=lambda: self._toggle_physical_live(app))
 
         # 4 Clickable Individual Paw Lift Cards (L1:FL, R1:FR, L2:RL, R2:RR)
+        paw_y = top_y + 45
         paw_specs = [("L1", "FL", 0), ("R1", "FR", 1), ("L2", "RL", 2), ("R2", "RR", 3)]
         pw = (rw - 12) // 4
         lifts = self.sim_robot.dance_pose["lifts"]
         for i, (btn_lbl, leg_lbl, idx) in enumerate(paw_specs):
             px = rx + i * (pw + 4)
             raised = lifts[idx] > 6.0
-            hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (px, 120, pw, 40))
+            hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (px, paw_y, pw, 36))
             bg = (255, 188, 0) if raised else ((36, 46, 70) if hov else (24, 30, 46))
             fg = (12, 16, 24) if raised else ((255, 255, 255) if hov else (185, 202, 228))
             bd = (255, 214, 0) if hov else ((255, 235, 120) if raised else (52, 66, 98))
-            gfx.fill_rect(px, 120, pw, 40, bg[0], bg[1], bg[2])
-            gfx.draw_rect(px, 120, pw, 40, bd[0], bd[1], bd[2], thickness=(2 if hov else 1))
-            gfx.render_text(f"{btn_lbl}:{leg_lbl}", px + pw // 2, 132, gfx.font_small, fg[0], fg[1], fg[2], align="center_both")
+            gfx.fill_rect(px, paw_y, pw, 36, bg[0], bg[1], bg[2])
+            gfx.draw_rect(px, paw_y, pw, 36, bd[0], bd[1], bd[2], thickness=(2 if hov else 1))
+            gfx.render_text(f"{btn_lbl}:{leg_lbl}", px + pw // 2, paw_y + 11, gfx.font_small, fg[0], fg[1], fg[2], align="center_both")
             gfx.render_text(
                 f"+{int(lifts[idx])}mm" if raised else "DOWN",
-                px + pw // 2, 149, gfx.font_small, fg[0], fg[1], fg[2], align="center_both",
+                px + pw // 2, paw_y + 26, gfx.font_small, fg[0], fg[1], fg[2], align="center_both",
             )
-            gfx.register_hotspot(px, 120, pw, 40, on_click=lambda li=idx, ll=leg_lbl: self._toggle_paw(app, li, ll))
+            gfx.register_hotspot(px, paw_y, pw, 36, on_click=lambda li=idx, ll=leg_lbl: self._toggle_paw(app, li, ll))
 
         # Live Pose Readout Box
+        box_y = top_y + 86
         dp = self.sim_robot.dance_pose
-        gfx.fill_rect(rx, 166, rw, 78, 18, 22, 34)
-        gfx.draw_rect(rx, 166, rw, 78, 44, 58, 88)
-        gfx.render_text("LIVE POSE TARGET", rx + 10, 178, gfx.font_small, 0, 229, 255, align="left_mid")
+        gfx.fill_rect(rx, box_y, rw, 72, 18, 22, 34)
+        gfx.draw_rect(rx, box_y, rw, 72, 44, 58, 88)
+        gfx.render_text("LIVE POSE TARGET", rx + 10, box_y + 11, gfx.font_small, 0, 229, 255, align="left_mid")
         gfx.render_text(
             f"Pitch: {dp['pitch']:+5.1f}°   Roll: {dp['roll']:+5.1f}°",
-            rx + 10, 198, gfx.font_mono, 215, 230, 250, align="left_mid",
+            rx + 10, box_y + 29, gfx.font_mono, 215, 230, 250, align="left_mid",
         )
         gfx.render_text(
             f"Lean X:{dp['shift_x']:+5.1f}   Y:{dp['shift_y']:+5.1f}mm",
-            rx + 10, 215, gfx.font_mono, 215, 230, 250, align="left_mid",
+            rx + 10, box_y + 45, gfx.font_mono, 215, 230, 250, align="left_mid",
         )
         gfx.render_text(
             f"Squat Z:{dp['z_off']:+4.1f}mm  Step:{self.sequencer.step_duration_ms}ms",
-            rx + 10, 232, gfx.font_mono, 255, 214, 0, align="left_mid",
+            rx + 10, box_y + 61, gfx.font_mono, 255, 214, 0, align="left_mid",
         )
 
-        # Clickable Quick Action Buttons (2x2 grid: A Capture, Y Play, B Delete, START Slot)
+        # Clickable Quick Action Buttons (2x2 grid)
+        act_y = top_y + 164
         act_w = (rw - 6) // 2
         is_pl = self.sequencer.playing
         gfx.draw_interactive_button(
-            rx, 250, act_w, 38, "[A] CAPTURE KEY",
+            rx, act_y, act_w, 36, "[A] CAPTURE KEY",
             active=True, active_bg=(0, 175, 215), active_fg=(255, 255, 255), font=gfx.font_small,
             on_click=lambda: self._capture_keyframe(app),
         )
         gfx.draw_interactive_button(
-            rx + act_w + 6, 250, act_w, 38, "[Y] STOP DANCE" if is_pl else "[Y] PLAY LOOP",
+            rx + act_w + 6, act_y, act_w, 36, "[Y] STOP DANCE" if is_pl else "[Y] PLAY LOOP",
             active=is_pl, active_bg=(0, 210, 115), active_fg=(10, 16, 24), idle_bg=(28, 44, 66), font=gfx.font_small,
             on_click=lambda: self._toggle_play(app),
         )
         gfx.draw_interactive_button(
-            rx, 294, act_w, 38, "[B] DEL LAST",
+            rx, act_y + 42, act_w, 36, "[B] DEL LAST",
             active=False, idle_bg=(56, 36, 28), font=gfx.font_small,
             on_click=lambda: self._delete_last_key(app),
         )
         gfx.draw_interactive_button(
-            rx + act_w + 6, 294, act_w, 38, "[START] NEXT DANCE",
+            rx + act_w + 6, act_y + 42, act_w, 36, "[ST] NEXT DANCE",
             active=False, idle_bg=(56, 30, 74), font=gfx.font_small,
             on_click=lambda: self._cycle_slot(app),
         )
