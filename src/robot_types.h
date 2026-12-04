@@ -24,6 +24,17 @@ constexpr unsigned long CONTROLLER_TIMEOUT_MS = 2500; // Dead-Man's Switch timeo
 constexpr unsigned long DISARM_FOLD_TIMEOUT_MS = 2200; // Max wait for SLEEP fold before PWM cut
 constexpr int UPDATE_INTERVAL_MS = 20; // Fixed 50 Hz kinematics & servo loop
 
+// Anbernic Outdoor AP credentials (matches RG35XX H CONNECTION -> OUTDOOR AP)
+constexpr const char *CTRL_AP_SSID = "ASKAL-CTRL";
+constexpr const char *CTRL_AP_PASS = "askalbot123";
+constexpr const char *ROBOT_FALLBACK_AP_PASS = "askalbot123";
+
+enum WifiSwitchTarget {
+    WIFI_SWITCH_NONE = 0,
+    WIFI_SWITCH_HOME = 1,
+    WIFI_SWITCH_CTRL_AP = 2,
+};
+
 // Chassis Dimensions (mm)
 constexpr float BODY_LENGTH = 243.0f; // Front-to-rear hip distance
 constexpr float BODY_WIDTH  = 133.2f; // Left-to-right hip distance
@@ -169,12 +180,22 @@ struct ControlInput {
     volatile float joyRoll     = 0.0f;
     volatile bool  stepInPlace = false;
 
+    // Optional Live Dance / Pose Body Shifts & Individual Paw Lifts (mm)
+    volatile float bodyShiftX        = 0.0f; // +X shifts torso forward
+    volatile float bodyShiftY        = 0.0f; // +Y shifts torso left
+    volatile float bodyShiftZ        = 0.0f; // +Z lowers torso (squat offset on initZ)
+    volatile float legLift[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR (mm)
+
     // Low-pass smoothed runtime commands
     float smoothFwd    = 0.0f;
     float smoothTurn   = 0.0f;
     float smoothStrafe = 0.0f;
     float smoothPitch  = 0.0f;
     float smoothRoll   = 0.0f;
+    float smoothShiftX = 0.0f;
+    float smoothShiftY = 0.0f;
+    float smoothShiftZ = 0.0f;
+    float smoothLift[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 struct RobotTelemetry {
@@ -184,6 +205,8 @@ struct RobotTelemetry {
     bool   pcaConnected  = false;
     bool   oledConnected = false;
     bool   isOTAUpdating = false;
+    bool   isFallbackAP  = false;
+    volatile WifiSwitchTarget pendingWifiSwitch = WIFI_SWITCH_NONE;
     String activeIpStr   = "0.0.0.0";
 };
 
@@ -284,11 +307,21 @@ struct RobotState {
         input.joyStrafe    = 0.0f;
         input.joyPitch     = 0.0f;
         input.joyRoll      = 0.0f;
+        input.bodyShiftX   = 0.0f;
+        input.bodyShiftY   = 0.0f;
+        input.bodyShiftZ   = 0.0f;
         input.smoothFwd    = 0.0f;
         input.smoothTurn   = 0.0f;
         input.smoothStrafe = 0.0f;
         input.smoothPitch  = 0.0f;
         input.smoothRoll   = 0.0f;
+        input.smoothShiftX = 0.0f;
+        input.smoothShiftY = 0.0f;
+        input.smoothShiftZ = 0.0f;
+        for (int i = 0; i < NUM_LEGS; i++) {
+            input.legLift[i]    = 0.0f;
+            input.smoothLift[i] = 0.0f;
+        }
         input.stepInPlace  = false;
     }
 

@@ -1,4 +1,4 @@
-"""Page 4: SPLIT TRAVEL SPEED & CONSTANT AIR TIME + LIVE ANIMATED GAIT PREVIEW."""
+"""Sub-tab SPEED inside 3. LEG: Split Travel Speed & Constant Air Time + Live Trot Preview."""
 
 import time
 
@@ -8,7 +8,7 @@ from ..preview_2d import draw_side_dog_animation, draw_gait_timeline
 
 
 class SpeedPage(BasePage):
-    title = "4. SPEED"
+    title = "SPEED"
 
     def __init__(self):
         self.focus_idx = 0  # 0=Stance, 1=Swing, 2=AirTime, 3=MaxDuty
@@ -41,7 +41,7 @@ class SpeedPage(BasePage):
         app.robot.queue_pose_update(save=True)
         app.show_toast(f"Saved Preset: {label} ({air_ms:.0f}ms air)")
 
-    def render(self, app, gfx):
+    def render(self, app, gfx, top_y=98):
         now = time.time()
         dt = max(0.0, min(0.08, now - self._last_t))
         self._last_t = now
@@ -56,7 +56,6 @@ class SpeedPage(BasePage):
             air_ms = app.robot.swing_time_ms
             max_duty = app.robot.swing_duty
 
-        # Exact firmware GaitEngine::update cycle frequency & constant air-time duty math!
         speed_factor = max(0.25, min(2.5, stance_spd / 300.0))
         cycle_hz = 1.30 * speed_factor
         eff_duty = max(0.06, min(max_duty, (air_ms / 1000.0) * cycle_hz))
@@ -64,13 +63,12 @@ class SpeedPage(BasePage):
         self._anim_phase = (self._anim_phase + cycle_hz * dt) % 1.0
         self._ground_scroll += sl * cycle_hz * 1.25 * dt
 
-        # ---------------------------------------------------------------------
         # LEFT COLUMN: Live Real-Time Trotting Dog + 2-Beat Phase Timeline
-        # ---------------------------------------------------------------------
         vx, vw = 14, 292
+        top_h = 190
         draw_side_dog_animation(
             gfx,
-            vx, 70, vw, 208,
+            vx, top_y, vw, top_h,
             p=p,
             ix=ix, iy=iy, iz=iz,
             step_h=sh, stride_l=sl,
@@ -84,11 +82,11 @@ class SpeedPage(BasePage):
         )
         gfx.render_text(
             "Cyan:Push(Stance)   Pink/Gold:Air(Swing)",
-            vx + vw // 2, 269, gfx.font_small, 185, 202, 228, align="center_both",
+            vx + vw // 2, top_y + top_h - 9, gfx.font_small, 185, 202, 228, align="center_both",
         )
 
         draw_gait_timeline(
-            gfx, vx, 284, vw, 116,
+            gfx, vx, top_y + top_h + 6, vw, 400 - (top_y + top_h + 6),
             gait_phase=self._anim_phase,
             swing_duty=eff_duty,
             air_ms=air_ms,
@@ -97,9 +95,7 @@ class SpeedPage(BasePage):
             swing_spd=swing_spd,
         )
 
-        # ---------------------------------------------------------------------
         # RIGHT COLUMN: 4 Speed/Timing Sliders + 2x2 Presets + Save Flash
-        # ---------------------------------------------------------------------
         rx = 314
         rw = SCREEN_W - 14 - rx
 
@@ -111,13 +107,13 @@ class SpeedPage(BasePage):
         ]
 
         for idx, (lbl, val, min_v, max_v, fmt, col, setter) in enumerate(sliders):
-            ry = 70 + idx * 46
+            ry = top_y + idx * 42
             focused = (self.focus_idx == idx)
-            gfx.fill_rect(rx, ry, rw, 40, 24 if not focused else 30, 30 if not focused else 38, 46 if not focused else 58)
+            gfx.fill_rect(rx, ry, rw, 36, 24 if not focused else 30, 30 if not focused else 38, 46 if not focused else 58)
             bcol = (255, 214, 0) if focused else (48, 60, 90)
-            gfx.draw_rect(rx, ry, rw, 40, bcol[0], bcol[1], bcol[2], thickness=(2 if focused else 1))
+            gfx.draw_rect(rx, ry, rw, 36, bcol[0], bcol[1], bcol[2], thickness=(2 if focused else 1))
             gfx.draw_compact_slider(
-                rx + 10, ry + 10, rw - 20, 20,
+                rx + 10, ry + 8, rw - 20, 20,
                 lbl, val, min_v, max_v, fmt,
                 focused=focused, accent=col, on_change=setter,
                 label_w=40, val_w=58,
@@ -130,19 +126,21 @@ class SpeedPage(BasePage):
             ("MG90S 550/750", 550.0, 750.0, 130.0, 0.30, (255, 171, 0)),
         ]
         pw = (rw - 8) // 2
+        py0 = top_y + 172
         for idx, (label, p_st, p_sw, p_ms, p_du, col) in enumerate(presets):
             col_i = idx % 2
             row_i = idx // 2
             bx = rx + col_i * (pw + 8)
-            by = 260 + row_i * 42
+            by = py0 + row_i * 40
             is_act = (abs(stance_spd - p_st) < 10.0) and (abs(swing_spd - p_sw) < 15.0)
             gfx.draw_interactive_button(
-                bx, by, pw, 36, label, active=is_act, active_bg=col, font=gfx.font_small,
+                bx, by, pw, 34, label, active=is_act, active_bg=col, font=gfx.font_small,
                 on_click=lambda st=p_st, sw=p_sw, ms=p_ms, du=p_du, lbl=label: self._apply_preset(app, st, sw, ms, du, lbl),
             )
 
+        sy = py0 + 84
         gfx.draw_interactive_button(
-            rx, 352, rw, 48,
+            rx, sy, rw, 400 - sy,
             "SAVE SPEED & AIR TIME TO FLASH",
             active=True, active_bg=(0, 230, 118), font=gfx.font_label,
             on_click=lambda: (app.robot.queue_pose_update(save=True), app.show_toast("Speed & Air Time Saved to Flash!")),

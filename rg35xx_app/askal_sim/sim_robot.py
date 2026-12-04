@@ -4,13 +4,14 @@ import math
 
 from askal_ui.constants import eval_swing_curve
 
-# Robot operating modes (matches ESP32-S3 RobotMode + extra RUN mode for sim)
+# Robot operating modes (matches ESP32-S3 RobotMode + extra RUN & DANCE modes for sim)
 MODE_DISARMED = 0
 MODE_STAND = 1
 MODE_WALK = 2
 MODE_TROT = 3
 MODE_SLEEP = 4
 MODE_RUN = 5
+MODE_DANCE = 6
 
 MODE_NAMES = {
     MODE_DISARMED: "DISARMED",
@@ -19,7 +20,17 @@ MODE_NAMES = {
     MODE_TROT: "TROT 2B",
     MODE_SLEEP: "SLEEP",
     MODE_RUN: "RUN!",
+    MODE_DANCE: "DANCE",
 }
+
+# Battery / COG Mount Presets (body-frame offset in mm: +X=Fwd, +Y=Left, +Z=Up)
+# Default 0 = BTM-CTR: matches the user's MG90S Mini with bottom-mounted centered battery!
+COG_MOUNTS = [
+    {"name": "BTM-CTR", "label": "Bottom Battery (Center COG)", "cog": (0.0, 0.0, -18.0), "bat_pos": (0.0, 0.0, -0.95)},
+    {"name": "REAR-BAT", "label": "Rear Battery (Tail-Heavy)", "cog": (-28.0, 0.0, 4.0), "bat_pos": (-0.98, 0.0, 0.10)},
+    {"name": "FRT-BAT", "label": "Front Battery (Nose-Heavy)", "cog": (28.0, 0.0, 4.0), "bat_pos": (0.85, 0.0, 0.15)},
+    {"name": "TOP-BAT", "label": "Top Battery (High COG)", "cog": (0.0, 0.0, 24.0), "bat_pos": (0.0, 0.0, 1.05)},
+]
 
 # Phase offsets (FL=0, FR=1, RL=2, RR=3)
 WALK_PHASE_OFFSET = (0.00, 0.50, 0.75, 0.25)
@@ -279,6 +290,34 @@ class SimRobot:
         self.vis_roll = 0.0
         self.vis_body_z_rel = -self.init_z  # Height of torso center above ground
 
+        # Center-of-Gravity (COG) & Static Stability Physics
+        self.cog_mount_idx = 0  # Default: BTM-CTR (Bottom-mounted centered battery!)
+        self.auto_cog_balance = True
+        self.auto_shift_x = 0.0
+        self.auto_shift_y = 0.0
+        self.tip_pitch = 0.0
+        self.tip_roll = 0.0
+        self.cog_world = (0.0, 0.0, -self.init_z - 18.0)
+        self.cog_ground = (0.0, 0.0, 0.0)
+        self.support_poly = []  # CCW world-space planted feet [(x, y, z), ...]
+        self.cog_margin_mm = 40.0
+        self.cog_stable = True
+
+        # Dance Studio pose override (live posing or keyframe playback)
+        self.dance_mode = False
+        self.dance_pose = {
+            "pitch": 0.0,
+            "roll": 0.0,
+            "shift_x": 0.0,
+            "shift_y": 0.0,
+            "z_off": 0.0,
+            "lifts": [0.0, 0.0, 0.0, 0.0],
+        }
+        self._smooth_lifts = [0.0, 0.0, 0.0, 0.0]
+        self._smooth_shift_x = 0.0
+        self._smooth_shift_y = 0.0
+        self._smooth_z_off = 0.0
+
         # 4 legs x 3 joints [coxa, femur, tibia]
         self.target_angles = [[90.0, 90.0, 90.0] for _ in range(4)]
         self.current_angles = [[90.0, 90.0, 90.0] for _ in range(4)]
@@ -351,6 +390,34 @@ class SimRobot:
 
     def cycle_swing_curve(self):
         self.swing_curve = (self.swing_curve + 1) % 5
+
+    def cycle_cog_mount(self):
+        self.cog_mount_idx = (self.cog_mount_idx + 1) % len(COG_MOUNTS)
+        return COG_MOUNTS[self.cog_mount_idx]
+
+    def toggle_auto_cog(self):
+        self.auto_cog_balance = not self.auto_cog_balance
+        return self.auto_cog_balance
+
+    @property
+    def cog_mount(self):
+        return COG_MOUNTS[self.cog_mount_idx]
+
+    def set_dance_mode(self, enabled):
+        self.dance_mode = bool(enabled)
+        if self.dance_mode:
+            if not self.armed:
+                self.armed = True
+            self.mode = MODE_DANCE
+            self.walking_active = False
+            self.running_active = False
+        else:
+            if self.mode == MODE_DANCE:
+                self.mode = MODE_STAND
+            self.dance_pose["lifts"] = [0.0, 0.0, 0.0, 0.0]
+            self.dance_pose["shift_x"] = 0.0
+            self.dance_pose["shift_y"] = 0.0
+            self.dance_pose["z_off"] = 0.0
 
     def set_mode(self, new_mode):
         if not self.armed:
@@ -433,6 +500,87 @@ class SimRobot:
             target_pitch = 0.0
             target_roll = 0.0
             target_body_z = self.cfg["bodyH"] * 0.62
+        elif self.dance_mode or self.mode == MODE_DANCE:
+            # Dance Studio Mode: Full body 6-DOF posing + individual paw lifts + AUTO-COG balance!
+            self.walking_active = False
+            self.running_active = False
+            dp = self.dance_pose
+            p_alpha = min(1.0, 14.0 * dt)
+            self._smooth_shift_x += (dp["shift_x"] - self._smooth_shift_x) * p_alpha
+            self._smooth_shift_y += (dp["shift_y"] - self._smooth_shift_y) * p_alpha
+            self._smooth_z_off += (dp["z_off"] - self._smooth_z_off) * p_alpha
+            for i in range(4):
+                self._smooth_lifts[i] += (dp["lifts"][i] - self._smooth_lifts[i]) * p_alpha
+                self.leg_in_swing[i] = (self._smooth_lifts[i] > 6.0)
+
+            # Optional AUTO-COG Balance Shift when 1 paw is lifted (shifts body toward 3 planted feet!)
+            des_auto_x, des_auto_y = 0.0, 0.0
+            if self.auto_cog_balance:
+                planted_idx = [i for i in range(4) if not self.leg_in_swing[i]]
+                if len(planted_idx) == 3:
+                    hl = self.cfg["bodyL"] * 0.5
+                    hw = self.cfg["bodyW"] * 0.5
+                    cog_bx, cog_by, _ = self.cog_mount["cog"]
+                    scale_cog = 1.0 if self.cfg["name"] == "MG996R" else 0.72
+                    tri_x = sum((hl if i in (0, 1) else -hl) for i in planted_idx) / 3.0
+                    tri_y = sum((hw if i in (0, 2) else -hw) for i in planted_idx) / 3.0
+                    des_auto_x = _clamp((tri_x - cog_bx * scale_cog) * 0.65, -24.0, 24.0)
+                    des_auto_y = _clamp((tri_y - cog_by * scale_cog) * 0.65, -22.0, 22.0)
+            self.auto_shift_x += (des_auto_x - self.auto_shift_x) * min(1.0, 8.0 * dt)
+            self.auto_shift_y += (des_auto_y - self.auto_shift_y) * min(1.0, 8.0 * dt)
+
+            pitch_rad = math.radians(_clamp(dp["pitch"], -20.0, 20.0))
+            roll_rad = math.radians(_clamp(dp["roll"], -20.0, 20.0))
+            target_pitch = pitch_rad
+            target_roll = roll_rad
+
+            eff_init_z = _clamp(self.init_z + self._smooth_z_off, self.cfg["minZ"], self.cfg["maxZ"])
+            target_body_z = -eff_init_z
+
+            half_l = self.cfg["bodyL"] * 0.5
+            half_w = self.cfg["bodyW"] * 0.5
+            cp, sp = math.cos(pitch_rad), math.sin(pitch_rad)
+            cr, sr = math.cos(-roll_rad), math.sin(-roll_rad)
+            tot_sx = self._smooth_shift_x + self.auto_shift_x
+            tot_sy = self._smooth_shift_y + self.auto_shift_y
+
+            for i in range(4):
+                is_front = i in (0, 1)
+                is_left = i in (0, 2)
+                front_sign = 1.0 if is_front else -1.0
+                left_sign = 1.0 if is_left else -1.0
+
+                # Shift body by (+tot_sx, +tot_sy) -> feet move (-tot_sx, -tot_sy) in body frame!
+                fx_w = front_sign * half_l + self.init_x - tot_sx
+                fy_w = left_sign * (half_w + self.init_y) - tot_sy
+                fz_w = eff_init_z
+
+                x1 = fx_w * cp + fz_w * sp
+                y1 = fy_w
+                z1 = -fx_w * sp + fz_w * cp
+                x2 = x1
+                y2 = y1 * cr - z1 * sr
+                z2 = y1 * sr + z1 * cr
+
+                leg_x = x2 - front_sign * half_l
+                leg_y = (y2 - left_sign * half_w) * left_sign
+                leg_z = z2
+
+                # Apply individual paw lift! Front paws extend forward cleanly when waving hello!
+                lift = self._smooth_lifts[i]
+                if lift > 0.2:
+                    leg_z += lift
+                    leg_x += (lift * 0.55) if is_front else (-lift * 0.35)
+
+                leg_y = _clamp(leg_y, -35.0, 55.0)
+                leg_z = _clamp(leg_z, -135.0, -25.0)
+                c, f, t, ok = calculate_ik(self.cfg, leg_x, leg_y, leg_z)
+                if ok:
+                    self.target_angles[i] = [c, f, t]
+
+            decay = max(0.0, 1.0 - 14.0 * dt)
+            self.vx *= decay
+            self.vy *= decay
         else:
             # Armed active mode (STAND / WALK / TROT / RUN)
             gait_allowed = self.mode in (MODE_STAND, MODE_WALK, MODE_TROT, MODE_RUN)
@@ -635,17 +783,105 @@ class SimRobot:
         # 7. Compute 3D world skeleton via exact 4-bar FK
         self._update_world_skeleton()
 
-        # 8. Detect foot touchdown events for footprints & dust particles
+        # 8. Evaluate live Center-of-Gravity (COG) stability & physical tipping torque!
+        self._update_cog_physics(dt)
+
+        # 9. Detect foot touchdown events for footprints & dust particles
         for i in range(4):
             if self.prev_in_swing[i] and not self.leg_in_swing[i] and self.armed:
                 fx, fy, fz = self.world_legs[i]["foot"]
                 self.touchdown_events.append((fx, fy, self.ground_z, i, self.running_active))
 
+    def _update_cog_physics(self, dt):
+        """Project body COG onto the live support polygon and compute realistic tipping tilt."""
+        scale = 1.0 if self.cfg["name"] == "MG996R" else 0.72
+        cbx, cby, cbz = self.cog_mount["cog"]
+        self.cog_world = self.body_point_to_world(cbx * scale, cby * scale, cbz * scale)
+        gx, gy = self.cog_world[0], self.cog_world[1]
+        self.cog_ground = (gx, gy, self.ground_z + 2.5)
+
+        planted = [leg["foot"] for leg in self.world_legs if not leg["in_swing"]]
+        if len(planted) >= 3:
+            pcx = sum(p[0] for p in planted) / len(planted)
+            pcy = sum(p[1] for p in planted) / len(planted)
+            planted.sort(key=lambda p: math.atan2(p[1] - pcy, p[0] - pcx))
+            self.support_poly = [(p[0], p[1], self.ground_z + 2.0) for p in planted]
+
+            # Signed distance to each CCW polygon edge (positive = inside, negative = outside)
+            min_margin = 1e9
+            n = len(planted)
+            for k in range(n):
+                ax, ay = planted[k][0], planted[k][1]
+                bx, by = planted[(k + 1) % n][0], planted[(k + 1) % n][1]
+                ex, ey = bx - ax, by - ay
+                elen = math.hypot(ex, ey)
+                if elen < 1e-4:
+                    continue
+                # Inward normal for CCW polygon is (-ey/elen, +ex/elen)
+                d_edge = ((gx - ax) * (-ey) + (gy - ay) * ex) / elen
+                if d_edge < min_margin:
+                    min_margin = d_edge
+            self.cog_margin_mm = min_margin
+            self.cog_stable = (min_margin >= 0.0)
+            overhang_wx = (gx - pcx) if min_margin < 0.0 else 0.0
+            overhang_wy = (gy - pcy) if min_margin < 0.0 else 0.0
+        elif len(planted) == 2:
+            self.support_poly = [(p[0], p[1], self.ground_z + 2.0) for p in planted]
+            ax, ay = planted[0][0], planted[0][1]
+            bx, by = planted[1][0], planted[1][1]
+            ex, ey = bx - ax, by - ay
+            elen2 = max(1e-4, ex * ex + ey * ey)
+            t = _clamp(((gx - ax) * ex + (gy - ay) * ey) / elen2, 0.0, 1.0)
+            cx, cy = ax + ex * t, ay + ey * t
+            dist = math.hypot(gx - cx, gy - cy)
+            # Dynamic trot tolerates brief 2-foot diagonal support; static 2-foot dance tips!
+            if self.walking_active:
+                self.cog_margin_mm = max(0.0, 18.0 - dist)
+                self.cog_stable = (dist < 28.0)
+                overhang_wx = overhang_wy = 0.0
+            else:
+                self.cog_margin_mm = -dist
+                self.cog_stable = (dist < 8.0)
+                overhang_wx = gx - cx
+                overhang_wy = gy - cy
+        else:
+            self.support_poly = []
+            self.cog_margin_mm = 0.0 if self.airborne else -40.0
+            self.cog_stable = self.airborne or (not self.armed) or (self.mode == MODE_SLEEP)
+            overhang_wx = overhang_wy = 0.0
+
+        # Physical tipping tilt when COG falls outside support polygon while armed & not sleeping/airborne
+        des_tip_p, des_tip_r = 0.0, 0.0
+        if (
+            self.armed
+            and (not self.airborne)
+            and self.mode not in (MODE_SLEEP, MODE_DISARMED)
+            and (not self.cog_stable)
+            and self.cog_margin_mm < -2.0
+        ):
+            cy = math.cos(self.yaw)
+            sy = math.sin(self.yaw)
+            # Project overhang into robot body frame (+fwd, +left)
+            ov_fwd = overhang_wx * cy + overhang_wy * sy
+            ov_left = -overhang_wx * sy + overhang_wy * cy
+            severity = _clamp((-self.cog_margin_mm) / 45.0, 0.0, 1.0)
+            # Higher COG mount tips more sharply!
+            h_gain = 1.0 + max(0.0, self.cog_mount["cog"][2]) / 40.0
+            ang_max = math.radians(19.0) * severity * h_gain
+            ov_len = max(1.0, math.hypot(ov_fwd, ov_left))
+            # Forward overhang dips nose DOWN (-pitch); Left overhang dips left side DOWN (-roll)
+            des_tip_p = _clamp(-(ov_fwd / ov_len) * ang_max, -0.36, 0.36)
+            des_tip_r = _clamp(-(ov_left / ov_len) * ang_max, -0.36, 0.36)
+
+        t_alpha = min(1.0, 7.5 * dt)
+        self.tip_pitch += (des_tip_p - self.tip_pitch) * t_alpha
+        self.tip_roll += (des_tip_r - self.tip_roll) * t_alpha
+
     def _body_to_world_basis(self):
         """Returns 3 orthonormal world axes (fwd, left, up) for the robot torso."""
-        # Combine user attitude pitch/roll with terrain ramp slope
-        pitch = self.vis_pitch + self.terrain_pitch
-        roll = self.vis_roll + self.terrain_roll
+        # Combine user attitude pitch/roll with terrain ramp slope and physical COG tip tilt
+        pitch = self.vis_pitch + self.terrain_pitch + self.tip_pitch
+        roll = self.vis_roll + self.terrain_roll + self.tip_roll
 
         # R_local = Ry(-pitch) * Rx(+roll)
         cp = math.cos(-pitch)

@@ -95,6 +95,9 @@ def draw_side_dog_animation(
     ground_scroll_mm=0.0,
     highlight_swing=True,
     show_arch=True,
+    animate_trot=True,
+    title_align="center_both",
+    title_x=None,
 ):
     """Draw a live animated side-view 4-bar AskalBot dog inside (vx, vy, vw, vh).
 
@@ -102,7 +105,8 @@ def draw_side_dog_animation(
     """
     gfx.fill_rect(vx, vy, vw, vh, 10, 14, 24)
     gfx.draw_rect(vx, vy, vw, vh, 45, 58, 88)
-    gfx.render_text(title, vx + vw // 2, vy + 10, gfx.font_small, 0, 229, 255, align="center_both")
+    tx_title = (vx + vw // 2) if title_x is None else title_x
+    gfx.render_text(title, tx_title, vy + 11, gfx.font_small, 0, 229, 255, align=title_align)
 
     # Inner plot region
     px0, py0 = vx + 6, vy + 22
@@ -173,8 +177,11 @@ def draw_side_dog_animation(
 
     def draw_leg(leg_idx, hip_x_mm, is_near):
         nonlocal all_ok
-        leg_phase = (gait_phase + TROT_OFFSETS[leg_idx]) % 1.0
-        gx, gz, in_swing = _eval_leg_gait_offset(leg_phase, swing_duty, stride_l, step_h, swing_curve)
+        if animate_trot:
+            leg_phase = (gait_phase + TROT_OFFSETS[leg_idx]) % 1.0
+            gx, gz, in_swing = _eval_leg_gait_offset(leg_phase, swing_duty, stride_l, step_h, swing_curve)
+        else:
+            gx, gz, in_swing = 0.0, 0.0, False
 
         tx = ix + gx
         tz = iz + gz

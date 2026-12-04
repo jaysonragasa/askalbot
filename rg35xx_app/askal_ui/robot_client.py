@@ -97,6 +97,10 @@ class RobotClient:
         self.cmd_pitch = 0.0
         self.cmd_roll = 0.0
         self.cmd_step = 0
+        self.cmd_sx = 0.0
+        self.cmd_sy = 0.0
+        self.cmd_sz = 0.0
+        self.cmd_lifts = (0.0, 0.0, 0.0, 0.0)
 
         self._last_sent_ctrl = None
         self._last_ctrl_time = 0.0
@@ -167,15 +171,16 @@ class RobotClient:
     # Fast UDP Fleet Command Sender (<2ms Single or ALL-Bound Swarm Sync)
     # -------------------------------------------------------------------------
     def _send_udp_cmd(self, payload_dict, unicast_ips=None):
-        """Send signed UDP command packet to broadcast + optional unicast IPs for Wi-Fi reliability."""
+        """Send signed UDP command packet to broadcast + subnet broadcast + optional unicast IPs."""
         try:
             raw = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
         except Exception:
             return
-        try:
-            self._udp_tx.sendto(raw, ("255.255.255.255", DISCOVERY_UDP_PORT))
-        except Exception:
-            pass
+        for bcast in ("255.255.255.255", "192.168.50.255"):
+            try:
+                self._udp_tx.sendto(raw, (bcast, DISCOVERY_UDP_PORT))
+            except Exception:
+                pass
         if unicast_ips:
             for ip in unicast_ips:
                 if ip:
@@ -231,12 +236,52 @@ class RobotClient:
     # -------------------------------------------------------------------------
     # Passive + Active UDP Fleet Discovery
     # -------------------------------------------------------------------------
+    def _get_ap_arp_peers(self):
+        """Return any active 192.168.50.x client IPs from Linux ARP table (Outdoor AP mode)."""
+        peers = []
+        try:
+            if os.path.isfile("/proc/net/arp"):
+                with open("/proc/net/arp", "r") as f:
+                    for line in f.readlines()[1:]:
+                        parts = line.split()
+                        if len(parts) >= 4 and parts[0].startswith("192.168.50.") and parts[2] != "0x0":
+                            peers.append(parts[0])
+        except Exception:
+            pass
+        return peers
+
     def send_discovery_probe(self):
         def _send():
-            try:
-                self._udp_tx.sendto(b"ASKAL_DISCOVER", ("255.255.255.255", DISCOVERY_UDP_PORT))
-            except Exception:
-                pass
+            for bcast in ("255.255.255.255", "192.168.50.255"):
+                try:
+                    self._udp_tx.sendto(b"ASKAL_DISCOVER", (bcast, DISCOVERY_UDP_PORT))
+                except Exception:
+                    pass
+            # In Outdoor AP mode, also directly unicast-probe every client in ARP (192.168.50.x)!
+            for peer_ip in self._get_ap_arp_peers():
+                try:
+                    self._udp_tx.sendto(b"ASKAL_DISCOVER", (peer_ip, DISCOVERY_UDP_PORT))
+                except Exception:
+                    pass
+                res = self.probe_candidate(peer_ip, timeout=0.5)
+                if res:
+                    ip, data, _rtt = res
+                    rid = str(data.get("id", "")).upper()
+                    if rid:
+                        b_to = str(data.get("boundTo", ""))
+                        with self.lock:
+                            self.discovered_robots[rid] = {
+                                "id": rid,
+                                "name": str(data.get("name", f"ASKAL-{rid}")),
+                                "ip": ip,
+                                "mode": str(data.get("mode", "DISARMED")).upper(),
+                                "armed": bool(data.get("armed", False)),
+                                "disarming": bool(data.get("disarming", False)),
+                                "boundTo": b_to,
+                                "last_seen": time.time(),
+                            }
+                        if b_to == self.controller_id:
+                            self._apply_config_from_robot(ip, data, _rtt)
 
         threading.Thread(target=_send, daemon=True).start()
 
@@ -645,6 +690,8 @@ class RobotClient:
                 self.cmd_fwd = self.cmd_turn = self.cmd_strafe = 0.0
                 self.cmd_pitch = self.cmd_roll = 0.0
                 self.cmd_step = 0
+                self.cmd_sx = self.cmd_sy = self.cmd_sz = 0.0
+                self.cmd_lifts = (0.0, 0.0, 0.0, 0.0)
                 self._last_sent_ctrl = None
                 for r in self.discovered_robots.values():
                     if r["boundTo"] == self.controller_id and (target == "ALL" or r["id"] == target):
@@ -800,7 +847,10 @@ class RobotClient:
             self._last_mode_cmd_time = time.time()
             self._pending_mode = (mode_str, 1 if reset90 else 0)
 
-    def set_control(self, fwd, turn, strafe, pitch, roll, step):
+    def set_control(self, fwd, turn, strafe, pitch, roll, step, sx=0.0, sy=0.0, sz=0.0, lifts=None):
+        lv = (0.0, 0.0, 0.0, 0.0)
+        if lifts is not None and len(lifts) >= 4:
+            lv = tuple(round(max(0.0, min(65.0, float(lifts[i]))), 1) for i in range(4))
         with self.lock:
             self.cmd_fwd = round(float(fwd), 2)
             self.cmd_turn = round(float(turn), 2)
@@ -808,6 +858,10 @@ class RobotClient:
             self.cmd_pitch = round(float(pitch), 2)
             self.cmd_roll = round(float(roll), 2)
             self.cmd_step = 1 if step else 0
+            self.cmd_sx = round(max(-35.0, min(35.0, float(sx))), 1)
+            self.cmd_sy = round(max(-30.0, min(30.0, float(sy))), 1)
+            self.cmd_sz = round(max(-30.0, min(40.0, float(sz))), 1)
+            self.cmd_lifts = lv
 
     def queue_pose_update(self, save=False):
         with self.lock:
@@ -888,6 +942,157 @@ class RobotClient:
             self.linkage[key] = round(max(min_v, min(max_v, val)), decimals)
         self.queue_linkage_update(save=False)
 
+    def send_wifi_handoff(self, mode_str):
+        """Tell ALL bound robots to switch between 'ap' (ASKAL-CTRL) and 'home' Wi-Fi."""
+        bots = self.get_bound_robots()
+        ips = [b["ip"] for b in bots if b.get("ip")]
+        pkt = {
+            "app": "askalbot_cmd",
+            "ctrl": self.controller_id,
+            "target": "ALL",
+            "cmd": "wifi",
+            "mode": str(mode_str),
+        }
+        # Send twice 60ms apart for rock-solid UDP delivery before interface teardown
+        self._send_udp_cmd(pkt, unicast_ips=ips)
+        time.sleep(0.06)
+        self._send_udp_cmd(pkt, unicast_ips=ips)
+
+    def export_profile_dict(self):
+        """Snapshot all active robot linkage, pose, speed, easing, & servo calibration params."""
+        with self.lock:
+            return {
+                "version": 1,
+                "robot_id": self.robot_id or "UNKNOWN",
+                "robot_name": self.robot_name or "ASKAL",
+                "saved_at": time.strftime("%Y-%m-%d %H:%M"),
+                "linkage": dict(self.linkage),
+                "pose": {
+                    "initX": round(self.init_x, 1),
+                    "initY": round(self.init_y, 1),
+                    "initZ": round(self.init_z, 1),
+                    "stepHeight": round(self.step_height, 1),
+                    "strideLength": round(self.stride_length, 1),
+                    "servoSpeed": round(self.servo_speed, 0),
+                    "swingSpeed": round(self.swing_speed, 0),
+                    "swingDuty": round(self.swing_duty, 2),
+                    "swingTimeMs": round(self.swing_time_ms, 0),
+                    "swingCurve": int(self.swing_curve),
+                    "inputEase": round(self.input_ease, 2),
+                },
+                "legs": [
+                    [
+                        {
+                            "minUs": int(j["minUs"]),
+                            "maxUs": int(j["maxUs"]),
+                            "offset": round(float(j["offset"]), 1),
+                            "invert": bool(j["invert"]),
+                        }
+                        for j in leg
+                    ]
+                    for leg in self.legs
+                ],
+            }
+
+    def import_profile_async(self, prof, include_calib=False, on_done=None):
+        """Apply an exported JSON profile onto the active robot and save to ESP32 NVS Flash."""
+        def _task():
+            target, ips, count, _ = self._active_target_and_ips()
+            if count == 0 or not ips:
+                if on_done:
+                    on_done(False, "No connected bound robot! Bind one in [2. BIND].")
+                return
+
+            lnk = prof.get("linkage", {})
+            pose = prof.get("pose", {})
+            legs_in = prof.get("legs", [])
+
+            with self.lock:
+                for k, v in lnk.items():
+                    if k in self.linkage:
+                        self.linkage[k] = float(v)
+                if "initX" in pose:
+                    self.init_x = float(pose["initX"])
+                if "initY" in pose:
+                    self.init_y = float(pose["initY"])
+                if "initZ" in pose:
+                    self.init_z = float(pose["initZ"])
+                if "stepHeight" in pose:
+                    self.step_height = float(pose["stepHeight"])
+                if "strideLength" in pose:
+                    self.stride_length = float(pose["strideLength"])
+                if "servoSpeed" in pose:
+                    self.servo_speed = float(pose["servoSpeed"])
+                if "swingSpeed" in pose:
+                    self.swing_speed = float(pose["swingSpeed"])
+                if "swingDuty" in pose:
+                    self.swing_duty = float(pose["swingDuty"])
+                if "swingTimeMs" in pose:
+                    self.swing_time_ms = float(pose["swingTimeMs"])
+                if "swingCurve" in pose:
+                    self.swing_curve = int(pose["swingCurve"])
+                if "inputEase" in pose:
+                    self.input_ease = float(pose["inputEase"])
+
+                lnk_payload = dict(self.linkage)
+                lnk_payload["save"] = 1
+                pose_payload = {
+                    "x": round(self.init_x, 1),
+                    "y": round(self.init_y, 1),
+                    "z": round(self.init_z, 1),
+                    "speed": round(self.servo_speed, 0),
+                    "swingSpeed": round(self.swing_speed, 0),
+                    "swingDuty": round(self.swing_duty, 2),
+                    "swingTimeMs": round(self.swing_time_ms, 0),
+                    "swingCurve": int(self.swing_curve),
+                    "inputEase": round(self.input_ease, 2),
+                    "stepH": round(self.step_height, 1),
+                    "stride": round(self.stride_length, 1),
+                    "save": 1,
+                }
+
+            ok_any = False
+            for rip in ips:
+                ok1 = self._post("/api/linkage", lnk_payload, timeout=0.8, target_ip=rip)
+                ok2 = self._post("/api/pose", pose_payload, timeout=0.8, target_ip=rip)
+                if ok1 or ok2:
+                    ok_any = True
+
+                if include_calib and isinstance(legs_in, list) and len(legs_in) == 4:
+                    for li in range(4):
+                        for ji in range(3):
+                            jd = legs_in[li][ji]
+                            with self.lock:
+                                self.legs[li][ji]["minUs"] = int(jd.get("minUs", 500))
+                                self.legs[li][ji]["maxUs"] = int(jd.get("maxUs", 2500))
+                                self.legs[li][ji]["offset"] = float(jd.get("offset", 0.0))
+                                self.legs[li][ji]["invert"] = bool(jd.get("invert", False))
+                            self._post(
+                                "/api/calib",
+                                {
+                                    "leg": li,
+                                    "joint": ji,
+                                    "offset": round(float(jd.get("offset", 0.0)), 1),
+                                    "minUs": int(jd.get("minUs", 500)),
+                                    "maxUs": int(jd.get("maxUs", 2500)),
+                                    "invert": 1 if jd.get("invert", False) else 0,
+                                    "angle": 90,
+                                    "raw": 0,
+                                },
+                                timeout=0.6,
+                                target_ip=rip,
+                            )
+                    self._post("/api/calib/save", {}, timeout=0.8, target_ip=rip)
+
+            if on_done:
+                if ok_any:
+                    cal_tag = "+Calib" if include_calib else "(No Calib)"
+                    on_done(True, f"Imported {prof.get('robot_name', 'Profile')} {cal_tag} & Saved to Flash!")
+                else:
+                    on_done(False, "Failed to reach robot for profile import!")
+
+        threading.Thread(target=_task, daemon=True).start()
+
     def emergency_stop(self):
         """Immediately E-Stop ALL bound robots via UDP broadcast + HTTP fallback."""
         bots = self.get_bound_robots()
@@ -900,6 +1105,8 @@ class RobotClient:
             self.cmd_fwd = self.cmd_turn = self.cmd_strafe = 0.0
             self.cmd_pitch = self.cmd_roll = 0.0
             self.cmd_step = 0
+            self.cmd_sx = self.cmd_sy = self.cmd_sz = 0.0
+            self.cmd_lifts = (0.0, 0.0, 0.0, 0.0)
             if self.armed:
                 self.mode = "STAND"
             self._last_sent_ctrl = None
@@ -945,6 +1152,10 @@ class RobotClient:
                     self.cmd_pitch,
                     self.cmd_roll,
                     self.cmd_step,
+                    self.cmd_sx,
+                    self.cmd_sy,
+                    self.cmd_sz,
+                    self.cmd_lifts,
                 )
 
             if count == 0 or not target:
@@ -955,6 +1166,10 @@ class RobotClient:
                         self.disarming = False
                         self.mode = "DISARMED"
                         self.status_msg = "All robots offline — Waiting for beacons..."
+                # Auto-probe every 2.5s while searching (catches AP clients joining ASKAL-CTRL!)
+                if (now - self._last_ping_time) >= 2.5:
+                    self._last_ping_time = now
+                    self.send_discovery_probe()
                 continue
 
             did_io = False
@@ -991,25 +1206,37 @@ class RobotClient:
                 self._post("/api/calib", p_calib)
                 did_io = True
 
-            # 25Hz Real-Time Joystick Control over UDP (<2ms to 1 or 10 robots simultaneously!)
+            # 25Hz Real-Time Joystick & Dance Pose Control over UDP (<2ms to 1 or 10 robots simultaneously!)
             if any_armed:
-                any_active = any(abs(v) > 0.01 for v in ctrl_tuple[:5]) or ctrl_tuple[5] != 0
+                has_dance_pose = (
+                    abs(ctrl_tuple[6]) > 0.05
+                    or abs(ctrl_tuple[7]) > 0.05
+                    or abs(ctrl_tuple[8]) > 0.05
+                    or any(v > 0.1 for v in ctrl_tuple[9])
+                )
+                any_active = any(abs(v) > 0.01 for v in ctrl_tuple[:5]) or ctrl_tuple[5] != 0 or has_dance_pose
                 if ctrl_tuple != self._last_sent_ctrl or (any_active and now - self._last_ctrl_time > 0.12):
-                    self._send_udp_cmd(
-                        {
-                            "app": "askalbot_cmd",
-                            "ctrl": self.controller_id,
-                            "target": target,
-                            "cmd": "ctrl",
-                            "fwd": ctrl_tuple[0],
-                            "turn": ctrl_tuple[1],
-                            "strafe": ctrl_tuple[2],
-                            "pitch": ctrl_tuple[3],
-                            "roll": ctrl_tuple[4],
-                            "step": ctrl_tuple[5],
-                        },
-                        unicast_ips=ips,
-                    )
+                    pkt = {
+                        "app": "askalbot_cmd",
+                        "ctrl": self.controller_id,
+                        "target": target,
+                        "cmd": "ctrl",
+                        "fwd": ctrl_tuple[0],
+                        "turn": ctrl_tuple[1],
+                        "strafe": ctrl_tuple[2],
+                        "pitch": ctrl_tuple[3],
+                        "roll": ctrl_tuple[4],
+                        "step": ctrl_tuple[5],
+                    }
+                    if has_dance_pose:
+                        pkt["sx"] = ctrl_tuple[6]
+                        pkt["sy"] = ctrl_tuple[7]
+                        pkt["sz"] = ctrl_tuple[8]
+                        pkt["l0"] = ctrl_tuple[9][0]
+                        pkt["l1"] = ctrl_tuple[9][1]
+                        pkt["l2"] = ctrl_tuple[9][2]
+                        pkt["l3"] = ctrl_tuple[9][3]
+                    self._send_udp_cmd(pkt, unicast_ips=ips)
                     self._last_sent_ctrl = ctrl_tuple
                     self._last_ctrl_time = now
                     did_io = True

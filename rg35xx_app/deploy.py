@@ -97,7 +97,7 @@ def main():
         ssh,
         sftp,
         os.path.join(LOCAL_DIR, "askal_sim"),
-        ["/mnt/mmc", ASKAL_SIM_DIR],
+        ["/mnt/mmc", ASKAL_SIM_DIR, ASKAL_CTRL_DIR],
     )
     print(f"[*] Uploaded {len(ui_files)} UI files + {len(sim_files)} 3D Sim files to RG35XX H")
 

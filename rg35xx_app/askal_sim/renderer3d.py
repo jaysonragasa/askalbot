@@ -6,10 +6,10 @@ import ctypes
 from operator import itemgetter
 
 from askal_ui.constants import SCREEN_W, SCREEN_H
-from askal_ui.sdl_gfx import sdl
-from .sim_robot import MODE_DISARMED, MODE_SLEEP, MODE_WALK, MODE_TROT, MODE_RUN
+from askal_ui.sdl_gfx import sdl, SDL_Rect
+from .sim_robot import MODE_DISARMED, MODE_SLEEP, MODE_WALK, MODE_TROT, MODE_RUN, MODE_DANCE
 
-# Bind SDL_RenderGeometry once (verified available on RG35XX H libSDL2-2.0.so.0)
+# Bind SDL_RenderGeometry & SDL_RenderSetClipRect once
 sdl.SDL_RenderGeometry.argtypes = [
     ctypes.c_void_p,  # renderer
     ctypes.c_void_p,  # texture (None for untextured vertex-colored triangles)
@@ -19,6 +19,8 @@ sdl.SDL_RenderGeometry.argtypes = [
     ctypes.c_int,     # num_indices
 ]
 sdl.SDL_RenderGeometry.restype = ctypes.c_int
+sdl.SDL_RenderSetClipRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(SDL_Rect)]
+sdl.SDL_RenderSetClipRect.restype = ctypes.c_int
 
 CAM_CHASE = 0
 CAM_ORBIT = 1
@@ -187,12 +189,33 @@ class Renderer3D:
         self.gfx = gfx
         self.rend = gfx.rend
         self.cam = Camera3D()
+        # Active viewport bounds (defaults to full 640x480 screen; overridable for embedded UI panels!)
+        self.vp_x = 0.0
+        self.vp_y = 0.0
+        self.vp_w = float(SCREEN_W)
+        self.vp_h = float(SCREEN_H)
+        self.CX = SCREEN_W * 0.5
+        self.CY = SCREEN_H * 0.5
+        self._fov_mult = 1.0
         # Reusable native vertex buffer for single-call GPU rendering
         self._vbuf = bytearray(_MAX_VERTS * 20)
         self._vptr = (ctypes.c_char * len(self._vbuf)).from_buffer(self._vbuf)
         # Per-frame depth-sorted triangle queue:
         # (depth, x0, y0, x1, y1, x2, y2, r, g, b, a)
         self._tris = []
+
+    def set_viewport(self, x, y, w, h):
+        self.vp_x = float(x)
+        self.vp_y = float(y)
+        self.vp_w = float(w)
+        self.vp_h = float(h)
+        self.CX = self.vp_x + self.vp_w * 0.5
+        self.CY = self.vp_y + self.vp_h * 0.5
+        self._fov_mult = min(self.vp_w / float(SCREEN_W), self.vp_h / float(SCREEN_H))
+
+    @property
+    def _eff_fov(self):
+        return self.cam.fov_scale * self._fov_mult
 
     def project(self, wx, wy, wz):
         """Transform world point to (sx, sy, cam_z) or None if behind near plane."""
@@ -210,7 +233,7 @@ class Renderer3D:
         cx = dx * rx + dy * ry + dz * rz
         cy = dx * ux + dy * uy + dz * uz
 
-        inv = self.cam.fov_scale / cz
+        inv = self._eff_fov / cz
         sx = self.CX + cx * inv
         sy = self.CY - cy * inv
         return sx, sy, cz
@@ -247,7 +270,7 @@ class Renderer3D:
             y1 += (y0 - y1) * t
             z1 = near
 
-        f = self.cam.fov_scale
+        f = self._eff_fov
         sx0 = self.CX + (x0 * f) / z0
         sy0 = self.CY - (y0 * f) / z0
         sx1 = self.CX + (x1 * f) / z1
@@ -407,7 +430,7 @@ class Renderer3D:
         nx = -dy / plen
         ny = dx / plen
 
-        f = self.cam.fov_scale
+        f = self._eff_fov
         w0 = max(1.4, (radius_mm * f) / z0)
         w1 = max(1.4, (radius_mm * f) / z1)
 
@@ -435,7 +458,7 @@ class Renderer3D:
         if not pr:
             return
         sx, sy, cz = pr
-        rad = max(2.0, (radius_mm * self.cam.fov_scale) / cz)
+        rad = max(2.0, (radius_mm * self._eff_fov) / cz)
         depth = cz + depth_bias
         r, g, b = col
         # 6-vertex hexagon fan (4 triangles)
@@ -453,28 +476,30 @@ class Renderer3D:
         self._queue_tri_screen(depth, pts[0][0], pts[0][1], pts[4][0], pts[4][1], pts[5][0], pts[5][1], int(r * 0.72), int(g * 0.72), int(b * 0.72), a)
 
     def _draw_sky_and_floor(self):
-        # Compute screen Y of the infinite horizon line
+        # Compute screen Y of the infinite horizon line inside active viewport
         fx, fy, fz = self.cam.fwd
         ux, uy, uz = self.cam.up
-        # Direction along horizontal forward: (fx, fy, 0)
         h_len = math.hypot(fx, fy)
+        x0, y0 = self.vp_x, self.vp_y
+        x1, y1 = self.vp_x + self.vp_w, self.vp_y + self.vp_h
+
         if h_len < 1e-4:
-            horizon_y = -60.0 if fz < 0.0 else SCREEN_H + 60.0
+            horizon_y = (y0 - 60.0) if fz < 0.0 else (y1 + 60.0)
         else:
             hz_cam = h_len
             hy_cam = (fx * ux + fy * uy) / h_len
-            horizon_y = self.CY - (hy_cam / hz_cam) * self.cam.fov_scale
+            horizon_y = self.CY - (hy_cam / hz_cam) * self._eff_fov
 
-        hy = max(-20.0, min(SCREEN_H + 20.0, horizon_y))
+        hy = max(y0 - 20.0, min(y1 + 20.0, horizon_y))
 
         # Sky gradient (deep midnight blue -> neon twilight horizon)
-        if hy > 0.0:
-            mid_y = hy * 0.62
-            self._flush_grad_quad(0.0, 0.0, float(SCREEN_W), mid_y, (7, 11, 26, 255), (17, 28, 58, 255))
-            self._flush_grad_quad(0.0, mid_y, float(SCREEN_W), hy + 2.0, (17, 28, 58, 255), (36, 62, 108, 255))
+        if hy > y0:
+            mid_y = y0 + (hy - y0) * 0.62
+            self._flush_grad_quad(x0, y0, x1, mid_y, (7, 11, 26, 255), (17, 28, 58, 255))
+            self._flush_grad_quad(x0, mid_y, x1, min(y1, hy + 2.0), (17, 28, 58, 255), (36, 62, 108, 255))
         # Floor gradient (horizon mist -> deep dark robotics lab floor)
-        if hy < SCREEN_H:
-            self._flush_grad_quad(0.0, max(0.0, hy), float(SCREEN_W), float(SCREEN_H), (22, 35, 62, 255), (10, 15, 28, 255))
+        if hy < y1:
+            self._flush_grad_quad(x0, max(y0, hy), x1, y1, (22, 35, 62, 255), (10, 15, 28, 255))
 
         return hy
 
@@ -550,16 +575,16 @@ class Renderer3D:
             if seg:
                 draw_line(rend, int(seg[0]), int(seg[1]), int(seg[3]), int(seg[4]))
 
-        # Glowing Spawn Pad at (0, 0)
+        # Glowing Spawn Pad at (0, 0) (pushed cleanly behind shadows & support polygons!)
         pad = 260.0
         self.queue_quad_3d(
-            (-pad, -pad, 1.5), (pad, -pad, 1.5), (pad, pad, 1.5), (-pad, pad, 1.5),
-            (18, 44, 72), a=200, shade=False, depth_bias=60.0
+            (-pad, -pad, 1.0), (pad, -pad, 1.0), (pad, pad, 1.0), (-pad, pad, 1.0),
+            (18, 44, 72), a=200, shade=False, depth_bias=160.0
         )
         p_in = 195.0
         self.queue_quad_3d(
-            (-p_in, -p_in, 2.5), (p_in, -p_in, 2.5), (p_in, p_in, 2.5), (-p_in, p_in, 2.5),
-            (0, 145, 180), a=150, shade=False, depth_bias=50.0
+            (-p_in, -p_in, 1.5), (p_in, -p_in, 1.5), (p_in, p_in, 1.5), (-p_in, p_in, 1.5),
+            (0, 145, 180), a=150, shade=False, depth_bias=145.0
         )
 
     def _draw_world_props(self, world):
@@ -683,6 +708,8 @@ class Renderer3D:
             accent = (255, 68, 68)
         elif robot.airborne:
             accent = (255, 214, 0)
+        elif robot.mode == MODE_DANCE or robot.dance_mode:
+            accent = (232, 74, 255)
         elif robot.running_active:
             accent = (255, 165, 0)
         elif robot.mode == MODE_SLEEP:
@@ -711,22 +738,40 @@ class Renderer3D:
 
         self.queue_quad_3d(
             sh_pt(-sh_l, -sh_w), sh_pt(sh_l, -sh_w), sh_pt(sh_l, sh_w), sh_pt(-sh_l, sh_w),
-            (4, 8, 16), a=sh_alpha, shade=False, depth_bias=35.0
+            (4, 8, 16), a=sh_alpha, shade=False, depth_bias=48.0
         )
 
-        # 2. Support Polygon connecting planted feet (especially informative in TOP-DOWN & WALK/TROT!)
-        planted = [leg["foot"] for leg in robot.world_legs if not leg["in_swing"]]
-        if len(planted) >= 3 and robot.armed and robot.mode != MODE_SLEEP:
-            poly_a = 95 if self.cam.mode == CAM_TOP_DOWN else 42
-            # Sort planted points CCW around centroid so quad/tri is non-self-intersecting
-            pcx = sum(p[0] for p in planted) / len(planted)
-            pcy = sum(p[1] for p in planted) / len(planted)
-            planted.sort(key=lambda p: math.atan2(p[1] - pcy, p[0] - pcx))
-            p_flat = [(p[0], p[1], gz + 1.5) for p in planted]
-            if len(p_flat) == 3:
-                self.queue_tri_3d(p_flat[0], p_flat[1], p_flat[2], (0, 230, 118), a=poly_a, shade=False, depth_bias=28.0)
-            elif len(p_flat) == 4:
-                self.queue_quad_3d(p_flat[0], p_flat[1], p_flat[2], p_flat[3], (0, 230, 118), a=poly_a, shade=False, depth_bias=28.0)
+        # 2. Color-Coded Support Polygon + 3D COG Plumb-Line & Stability Marker!
+        if robot.cog_margin_mm < 0.0 and not robot.cog_stable:
+            cog_col = (255, 72, 72)      # Red: COG outside support polygon -> TIPPING!
+        elif robot.cog_margin_mm < 12.0:
+            cog_col = (255, 196, 0)      # Amber: low stability margin near edge
+        else:
+            cog_col = (0, 230, 118)      # Emerald: safely balanced inside support polygon
+
+        poly = robot.support_poly
+        if len(poly) >= 3 and robot.armed and robot.mode != MODE_SLEEP:
+            poly_a = 115 if (self.cam.mode == CAM_TOP_DOWN or robot.dance_mode) else 58
+            if len(poly) == 3:
+                self.queue_tri_3d(poly[0], poly[1], poly[2], cog_col, a=poly_a, shade=False, depth_bias=30.0)
+            elif len(poly) == 4:
+                self.queue_quad_3d(poly[0], poly[1], poly[2], poly[3], cog_col, a=poly_a, shade=False, depth_bias=30.0)
+            # Crisp support polygon outline edges
+            for k in range(len(poly)):
+                self.queue_3d_beam(poly[k], poly[(k + 1) % len(poly)], 2.8 * scale, cog_col, a=175, depth_bias=24.0)
+        elif len(poly) == 2 and robot.armed and robot.mode != MODE_SLEEP:
+            self.queue_3d_beam(poly[0], poly[1], 3.8 * scale, cog_col, a=190, depth_bias=24.0)
+
+        # Vertical COG Plumb-Line from 3D COG inside/below chassis straight down to ground projection!
+        if robot.armed and robot.mode != MODE_SLEEP:
+            cw = robot.cog_world
+            cg = robot.cog_ground
+            self.queue_3d_beam(cw, cg, 2.6 * scale, cog_col, a=215, depth_bias=-16.0)
+            # Ground COG target marker (outer ring + bright inner core)
+            self.queue_3d_joint(cg, 12.0 * scale, cog_col, a=235, depth_bias=-18.0)
+            self.queue_3d_joint(cg, 5.5 * scale, (255, 255, 255), a=255, depth_bias=-20.0)
+            # 3D COG core sphere attached to battery/chassis mass center
+            self.queue_3d_joint(cw, 9.5 * scale, (255, 224, 64), a=255, depth_bias=-19.0)
 
         # 3. Shaded 3D Torso Chassis
         # Main sleek gunmetal aluminum body (lifted ambient so side profiles read cleanly!)
@@ -768,11 +813,23 @@ class Renderer3D:
         self.queue_3d_joint(robot.body_point_to_world(eye_x, +eye_y, eye_z), eye_r, accent, depth_bias=-18.0)
         self.queue_3d_joint(robot.body_point_to_world(eye_x, -eye_y, eye_z), eye_r, accent, depth_bias=-18.0)
 
-        # Rear Battery Pack / Tail Beacon (-X end)
+        # Physical LiPo Battery Pack drawn at the active COG mount location!
+        # (Default BTM-CTR hangs centered under the belly just like the user's MG90S Mini!)
+        bp_x, bp_y, bp_z = robot.cog_mount["bat_pos"]
+        bat_center = robot.body_point_to_world(hl * bp_x, hw * bp_y, hh * bp_z)
+        self.queue_oriented_box(
+            bat_center, bx, by, bz,
+            hl * 0.36, hw * 0.44, hh * 0.42,
+            col=(32, 92, 178),
+            top_col=(255, 204, 32),
+            front_col=(255, 180, 0),
+        )
+
+        # Rear Tail Cap (-X end)
         tail_center = robot.body_point_to_world(-hl * 1.10, 0.0, hh * 0.10)
         self.queue_oriented_box(
             tail_center, bx, by, bz,
-            14.0 * scale, hw * 0.54, hh * 0.55,
+            12.0 * scale, hw * 0.50, hh * 0.50,
             col=(32, 40, 60),
             top_col=(80, 96, 128),
         )
@@ -851,9 +908,15 @@ class Renderer3D:
         num_verts = len(tris) * 3
         sdl.SDL_RenderGeometry(self.rend, None, self._vptr, num_verts, None, 0)
 
-    def render_scene(self, robot, world):
+    def render_scene(self, robot, world, simple_studio=False):
         """Full 3D scene pass: sky/floor -> ground grid -> sorted world + AskalBot triangles."""
+        self.rend = self.gfx.rend
         self._tris.clear()
+
+        clipped = (self.vp_x != 0.0 or self.vp_y != 0.0 or self.vp_w != float(SCREEN_W) or self.vp_h != float(SCREEN_H))
+        if clipped:
+            clip_rect = SDL_Rect(int(self.vp_x), int(self.vp_y), int(self.vp_w), int(self.vp_h))
+            sdl.SDL_RenderSetClipRect(self.rend, ctypes.byref(clip_rect))
 
         # 1. Sky & Floor gradient
         self._draw_sky_and_floor()
@@ -861,10 +924,14 @@ class Renderer3D:
         # 2. Perspective ground grid lines (drawn behind 3D objects)
         self._draw_ground_grid(robot, world)
 
-        # 3. Queue distant horizon mountains, world props, and full 3D AskalBot
-        self._draw_horizon_mountains(world)
-        self._draw_world_props(world)
+        # 3. Queue distant horizon mountains, world props (optional), and full 3D AskalBot
+        if not simple_studio:
+            self._draw_horizon_mountains(world)
+            self._draw_world_props(world)
         self._draw_robot(robot)
 
         # 4. Single batched GPU triangle submission!
         self._flush_triangles()
+
+        if clipped:
+            sdl.SDL_RenderSetClipRect(self.rend, None)

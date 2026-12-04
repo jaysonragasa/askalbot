@@ -6,6 +6,7 @@
 DiscoveryService::DiscoveryService(uint16_t port) : port_(port) {}
 
 void DiscoveryService::begin() {
+    udp_.stop();
     if (udp_.begin(port_)) {
         started_ = true;
     }
@@ -100,6 +101,20 @@ void DiscoveryService::handleCommandPacket(const char *json, RobotState &state,
         return;
     }
 
+    if (strcmp(cmd, "wifi") == 0) {
+        // Live Wi-Fi Handoff command from Anbernic CONNECTION tab!
+        // ("Hey! Connect to ASKAL-CTRL now!" or "Hey! Reconnect to Home WiFi!")
+        char wmode[16] = "";
+        if (extractStringField(json, "mode", wmode, sizeof(wmode))) {
+            if (strcmp(wmode, "ap") == 0) {
+                state.telemetry.pendingWifiSwitch = WIFI_SWITCH_CTRL_AP;
+            } else if (strcmp(wmode, "home") == 0) {
+                state.telemetry.pendingWifiSwitch = WIFI_SWITCH_HOME;
+            }
+        }
+        return;
+    }
+
     if (strcmp(cmd, "estop") == 0) {
         state.triggerEmergencyStopToStand();
         return;
@@ -157,12 +172,22 @@ void DiscoveryService::handleCommandPacket(const char *json, RobotState &state,
         if (extractFloatField(json, "pitch", v))  state.input.joyPitch  = constrain(v, -1.0f, 1.0f);
         if (extractFloatField(json, "roll", v))   state.input.joyRoll   = constrain(v, -1.0f, 1.0f);
         if (extractIntField(json, "step", stepInt)) state.input.stepInPlace = (stepInt != 0);
+
+        // Optional Live Dance / Pose Body Shifts & Individual Paw Lifts (reset to 0 when omitted!)
+        state.input.bodyShiftX = extractFloatField(json, "sx", v) ? constrain(v, -35.0f, 35.0f) : 0.0f;
+        state.input.bodyShiftY = extractFloatField(json, "sy", v) ? constrain(v, -30.0f, 30.0f) : 0.0f;
+        state.input.bodyShiftZ = extractFloatField(json, "sz", v) ? constrain(v, -30.0f, 40.0f) : 0.0f;
+        const char *liftKeys[NUM_LEGS] = {"l0", "l1", "l2", "l3"};
+        for (int i = 0; i < NUM_LEGS; i++) {
+            state.input.legLift[i] = extractFloatField(json, liftKeys[i], v) ? constrain(v, 0.0f, 65.0f) : 0.0f;
+        }
         return;
     }
 }
 
 void DiscoveryService::poll(RobotState &state, ServoDriver &servos, unsigned long nowMs) {
-    if (!started_ || state.telemetry.isOTAUpdating || WiFi.status() != WL_CONNECTED) {
+    bool wifiUp = (WiFi.status() == WL_CONNECTED) || state.telemetry.isFallbackAP;
+    if (!started_ || state.telemetry.isOTAUpdating || !wifiUp) {
         return;
     }
 
@@ -188,5 +213,10 @@ void DiscoveryService::poll(RobotState &state, ServoDriver &servos, unsigned lon
     if ((long)(nowMs - lastBeaconMs_) >= 1000L) {
         lastBeaconMs_ = nowMs;
         broadcastBeacon(state, IPAddress(255, 255, 255, 255), port_);
+        // Also unicast straight to gateway (which IS the Anbernic 192.168.50.1 in Outdoor AP mode!)
+        IPAddress gw = WiFi.gatewayIP();
+        if (!state.telemetry.isFallbackAP && gw != IPAddress(0, 0, 0, 0)) {
+            broadcastBeacon(state, gw, port_);
+        }
     }
 }

@@ -198,7 +198,9 @@ class SdlGfx:
             if self.point_in_rect(self.mouse_x, self.mouse_y, hs["rect"]):
                 if hs["on_click"]:
                     hs["on_click"]()
-                break
+                    return True
+                return False
+        return False
 
     def dispatch_mouse_drag(self):
         for hs in reversed(self.ui_hotspots):

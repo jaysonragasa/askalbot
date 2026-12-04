@@ -5,7 +5,7 @@ from ..constants import SCREEN_W
 
 
 class CalibPage(BasePage):
-    title = "6. CALIB"
+    title = "4. CALIB"
 
     def __init__(self):
         self.leg_idx = 0    # 0=FL, 1=FR, 2=RL, 3=RR

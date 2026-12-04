@@ -37,17 +37,27 @@ void GaitEngine::evalSwingCurve(int curveIdx, float s, float &sHoriz, float &zAr
 
 void GaitEngine::applyInputEasing(ControlInput &in, float inputEase) {
     float easeAlpha = 1.0f - constrain(inputEase, 0.0f, 1.0f) * 0.88f;
-    in.smoothFwd    += (in.joyFwd    - in.smoothFwd)    * easeAlpha;
-    in.smoothTurn   += (in.joyTurn   - in.smoothTurn)   * easeAlpha;
-    in.smoothStrafe += (in.joyStrafe - in.smoothStrafe) * easeAlpha;
-    in.smoothPitch  += (in.joyPitch  - in.smoothPitch)  * easeAlpha;
-    in.smoothRoll   += (in.joyRoll   - in.smoothRoll)   * easeAlpha;
+    in.smoothFwd    += (in.joyFwd     - in.smoothFwd)    * easeAlpha;
+    in.smoothTurn   += (in.joyTurn    - in.smoothTurn)   * easeAlpha;
+    in.smoothStrafe += (in.joyStrafe  - in.smoothStrafe) * easeAlpha;
+    in.smoothPitch  += (in.joyPitch   - in.smoothPitch)  * easeAlpha;
+    in.smoothRoll   += (in.joyRoll    - in.smoothRoll)   * easeAlpha;
+    in.smoothShiftX += (in.bodyShiftX - in.smoothShiftX) * easeAlpha;
+    in.smoothShiftY += (in.bodyShiftY - in.smoothShiftY) * easeAlpha;
+    in.smoothShiftZ += (in.bodyShiftZ - in.smoothShiftZ) * easeAlpha;
+    for (int i = 0; i < NUM_LEGS; i++) {
+        in.smoothLift[i] += (in.legLift[i] - in.smoothLift[i]) * easeAlpha;
+        if (fabsf(in.smoothLift[i]) < 0.05f && fabsf(in.legLift[i]) < 0.05f) in.smoothLift[i] = 0.0f;
+    }
 
     if (fabsf(in.smoothFwd)    < 0.005f && fabsf(in.joyFwd)    < 0.005f) in.smoothFwd    = 0.0f;
     if (fabsf(in.smoothTurn)   < 0.005f && fabsf(in.joyTurn)   < 0.005f) in.smoothTurn   = 0.0f;
     if (fabsf(in.smoothStrafe) < 0.005f && fabsf(in.joyStrafe) < 0.005f) in.smoothStrafe = 0.0f;
     if (fabsf(in.smoothPitch)  < 0.005f && fabsf(in.joyPitch)  < 0.005f) in.smoothPitch  = 0.0f;
     if (fabsf(in.smoothRoll)   < 0.005f && fabsf(in.joyRoll)   < 0.005f) in.smoothRoll   = 0.0f;
+    if (fabsf(in.smoothShiftX) < 0.05f  && fabsf(in.bodyShiftX) < 0.05f) in.smoothShiftX = 0.0f;
+    if (fabsf(in.smoothShiftY) < 0.05f  && fabsf(in.bodyShiftY) < 0.05f) in.smoothShiftY = 0.0f;
+    if (fabsf(in.smoothShiftZ) < 0.05f  && fabsf(in.bodyShiftZ) < 0.05f) in.smoothShiftZ = 0.0f;
 }
 
 void GaitEngine::update(RobotState &state, float dtSec) {
@@ -145,9 +155,9 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         const float halfL = state.linkage.bodyLength * 0.5f;
         const float halfW = state.linkage.bodyWidth * 0.5f;
 
-        float fxW = frontSign * halfL + state.pose.initX;
-        float fyW = leftSign  * (halfW + state.pose.initY);
-        float fzW = state.pose.initZ;
+        float fxW = frontSign * halfL + state.pose.initX - state.input.smoothShiftX;
+        float fyW = leftSign  * (halfW + state.pose.initY) - state.input.smoothShiftY;
+        float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ, -135.0f, -45.0f);
 
         // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad)
         float cp = cosf(pitchRad), sp = sinf(pitchRad);
@@ -213,14 +223,21 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             legX += gaitX;
             legY += gaitY;
             legZ += gaitZ;
+        } else if (state.input.smoothLift[i] > 0.5f) {
+            // Live Dance / Paw Lift (FL/FR extend forward like waving hello; RL/RR tuck cleanly)
+            state.legInSwing[i] = true;
+            legZ += state.input.smoothLift[i];
+            legX += isFront ? (state.input.smoothLift[i] * 0.55f) : (-state.input.smoothLift[i] * 0.35f);
         } else {
             state.legInSwing[i] = false;
         }
 
         // Clamp workspace coordinates to safe physical bounds before IK
         // Allow negative legY (inward) down to -35mm so small-coxa robots roll cleanly!
+        // Allow lifted paw legZ up to -22mm when waving/stomping in Dance mode
         legY = constrain(legY, -35.0f, 55.0f);
-        legZ = constrain(legZ, -135.0f, -45.0f);
+        float maxLegZ = (state.input.smoothLift[i] > 0.5f) ? -22.0f : -45.0f;
+        legZ = constrain(legZ, -135.0f, maxLegZ);
 
         float coxaDeg = 90.0f, femurDeg = 90.0f, tibiaDeg = 90.0f;
         if (Kinematics::calculateIK(state.linkage, state.currentLinkage, state.currentDOF,

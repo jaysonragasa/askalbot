@@ -7,7 +7,7 @@ from ..constants import SCREEN_W
 
 
 class LinkagePage(BasePage):
-    title = "7. 4-BAR"
+    title = "5. 4-BAR"
 
     SPECS = [
         ("Femur", "femur", 40.0, 140.0, 0.1, "{:.1f}", (56, 189, 248), 1),

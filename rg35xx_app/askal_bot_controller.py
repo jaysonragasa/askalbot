@@ -25,15 +25,16 @@ from askal_ui.constants import SCREEN_W, SCREEN_H, BTN_MAP
 from askal_ui.sdl_gfx import sdl, SdlGfx
 from askal_ui.audio import SoundFX
 from askal_ui.device_battery import DeviceBattery
+from askal_ui.wifi_manager import WifiManager
 from askal_ui.robot_client import RobotClient
 from askal_ui.pages import (
     MainPage,
     BindPage,
-    PosePage,
-    SpeedPage,
-    EasePage,
+    LegPage,
     CalibPage,
     LinkagePage,
+    DancePage,
+    ConfPage,
 )
 
 
@@ -42,18 +43,19 @@ class AskalBotControllerApp:
         self.gfx = SdlGfx(b"AskalBot Controller")
         self.sound = SoundFX(sdl)
         self.battery = DeviceBattery()
+        self.wifi = WifiManager()
         self.joy = sdl.SDL_JoystickOpen(0) if sdl.SDL_NumJoysticks() > 0 else None
         self.robot = RobotClient()
 
-        # Pluggable Pages (Open/Closed: add new pages here without modifying core shell)
+        # Pluggable Pages (7 roomy tabs: LEG houses POSE/SPEED/EASE; CONF houses GENERAL/CONNECTION)
         self.pages = [
             MainPage(),
             BindPage(),
-            PosePage(),
-            SpeedPage(),
-            EasePage(),
+            LegPage(),
             CalibPage(),
             LinkagePage(),
+            DancePage(),
+            ConfPage(),
         ]
         self.current_page_idx = 0
 
@@ -91,6 +93,9 @@ class AskalBotControllerApp:
         return self.buttons.get(name, False) and not self.prev_buttons.get(name, False)
 
     def switch_page(self, new_idx):
+        old_page = self.current_page
+        if hasattr(old_page, "on_leave"):
+            old_page.on_leave(self)
         self.current_page_idx = new_idx % len(self.pages)
         # Safety lock: whenever leaving a robot-control page, immediately stop motion!
         if not self.current_page.allows_robot_control:
@@ -140,6 +145,7 @@ class AskalBotControllerApp:
 
         # 1. Immediate Exit Combo: F + START
         if self.buttons["F"] and self.buttons["START"]:
+            self.wifi.restore_home_if_ap_sync(self.robot)
             self.robot.stop_and_close()
             self.running = False
             return
@@ -147,6 +153,8 @@ class AskalBotControllerApp:
         # 2. Global Emergency Stop: Tap X = E-Stop STAND | Hold X 1.2s = Instant PWM Cut (Hard Disarm)
         if self.just_pressed("X"):
             self.march_in_place = False
+            if hasattr(self.current_page, "on_leave"):
+                self.current_page.on_leave(self)
             self.robot.emergency_stop()
             self.sound.play_estop()
             self.estop_flash_until = time.time() + 1.8
@@ -170,29 +178,40 @@ class AskalBotControllerApp:
 
         # 4. Page-Specific Input & Virtual Mouse Handling
         page = self.current_page
-        self.gfx.mouse_enabled = not page.allows_robot_control
+        wants_mouse = getattr(page, "enable_virtual_mouse", not page.allows_robot_control)
+        # Allow pages like 8. DANCE to temporarily yield L-Stick from mouse to body-lean posing
+        lstick_for_mouse = wants_mouse and not getattr(page, "lstick_lean_mode", False)
+        self.gfx.mouse_enabled = lstick_for_mouse
 
         now = time.time()
         dpad_ready = (now - self.last_dpad_time) >= 0.14
         dx = -1 if self.buttons["LEFT"] else (1 if self.buttons["RIGHT"] else 0)
         dy = -1 if self.buttons["UP"] else (1 if self.buttons["DOWN"] else 0)
 
+        self.mouse_clicked_hotspot = False
         if not page.allows_robot_control:
             # Safety lock on settings pages
             self.robot.set_control(0.0, 0.0, 0.0, 0.0, 0.0, 0)
 
+        if lstick_for_mouse:
             mouse_speed = 380.0
             self.gfx.mouse_x = max(6.0, min(SCREEN_W - 6.0, self.gfx.mouse_x + self.lx * mouse_speed * dt))
             self.gfx.mouse_y = max(6.0, min(SCREEN_H - 6.0, self.gfx.mouse_y + self.ly * mouse_speed * dt))
 
-            self.mouse_just_pressed = self.just_pressed("A") or self.just_pressed("L3")
-            self.mouse_down = self.buttons["A"] or self.buttons["L3"]
+            if page.allows_robot_control:
+                # On hybrid pages (e.g. 8. DANCE), keep L3 dedicated to Physical Live toggle!
+                self.mouse_just_pressed = self.just_pressed("A")
+                self.mouse_down = self.buttons["A"]
+            else:
+                self.mouse_just_pressed = self.just_pressed("A") or self.just_pressed("L3")
+                self.mouse_down = self.buttons["A"] or self.buttons["L3"]
 
             if self.mouse_just_pressed:
-                self.gfx.dispatch_mouse_click()
+                self.mouse_clicked_hotspot = bool(self.gfx.dispatch_mouse_click())
             elif self.mouse_down:
                 self.gfx.dispatch_mouse_drag()
 
+        if not page.allows_robot_control:
             if abs(self.rx) > 0.35 and dx == 0:
                 dx = 1 if self.rx > 0 else -1
 

@@ -1,4 +1,4 @@
-"""Page 4: EASING CURVES & LIVE ANIMATED GRAPHS."""
+"""Sub-tab EASE inside 3. LEG: Easing Curves & Live Animated Graphs."""
 
 import time
 
@@ -7,7 +7,7 @@ from ..constants import SCREEN_W, CURVE_NAMES, eval_swing_curve
 
 
 class EasePage(BasePage):
-    title = "5. EASE"
+    title = "EASE"
 
     def __init__(self):
         self.focus_idx = 0  # 0..4 curves, 5=InputEase, 6=AirTime
@@ -30,22 +30,24 @@ class EasePage(BasePage):
             return True
         return False
 
-    def render(self, app, gfx):
+    def render(self, app, gfx, top_y=98):
         with app.robot.lock:
             curve = app.robot.swing_curve
             air_ms = app.robot.swing_time_ms
             in_ease = app.robot.input_ease
 
         gx, gw = 14, 320
+        g1y, g1h = top_y, 148
+        g2y = g1y + g1h + 6
+        g2h = 400 - g2y
 
         # 1. TOP GRAPH: Foot Swing Arch Trajectory X(s) & Z(s) + Animated Foot Dot
-        g1y, g1h = 70, 162
         gfx.fill_rect(gx, g1y, gw, g1h, 10, 14, 24)
         gfx.draw_rect(gx, g1y, gw, g1h, 45, 58, 88)
         gfx.render_text("FOOT ARCH: X(Cyan) & Z(Green)", gx + 8, g1y + 6, gfx.font_small, 0, 229, 255)
 
-        px0, py0 = gx + 14, g1y + 24
-        pw, ph = gw - 28, g1h - 46
+        px0, py0 = gx + 14, g1y + 22
+        pw, ph = gw - 28, g1h - 42
         gfx.fill_rect(px0, py0, pw, ph, 14, 18, 30)
         gfx.draw_rect(px0, py0, pw, ph, 34, 44, 68)
         gfx.draw_line(px0 + pw // 2, py0, px0 + pw // 2, py0 + ph, 26, 34, 52)
@@ -76,18 +78,17 @@ class EasePage(BasePage):
         gfx.draw_circle(dot_x, dot_y, 6, 255, 255, 255, thickness=1)
 
         gfx.render_text(
-            f"Dot speed = {air_ms:.0f}ms Air  |  {CURVE_NAMES[curve]}",
-            gx + gw // 2, g1y + g1h - 14, gfx.font_small, 250, 204, 21, align="center",
+            f"Dot = {air_ms:.0f}ms Air  |  {CURVE_NAMES[curve]}",
+            gx + gw // 2, g1y + g1h - 10, gfx.font_small, 250, 204, 21, align="center_both",
         )
 
         # 2. BOTTOM GRAPH: Joystick / Tilt Step Response 0 -> 100% over 500ms
-        g2y, g2h = 240, 160
         gfx.fill_rect(gx, g2y, gw, g2h, 10, 14, 24)
         gfx.draw_rect(gx, g2y, gw, g2h, 45, 58, 88)
         gfx.render_text("JOYSTICK RAMP (0->100% / 500ms)", gx + 8, g2y + 6, gfx.font_small, 192, 132, 252)
 
-        p2x, p2y = gx + 14, g2y + 24
-        p2w, p2h = gw - 28, g2h - 46
+        p2x, p2y = gx + 14, g2y + 22
+        p2w, p2h = gw - 28, g2h - 42
         gfx.fill_rect(p2x, p2y, p2w, p2h, 14, 18, 30)
         gfx.draw_rect(p2x, p2y, p2w, p2h, 34, 44, 68)
         gfx.draw_line(p2x, p2y + 8, p2x + p2w, p2y + 8, 70, 82, 110)
@@ -110,19 +111,17 @@ class EasePage(BasePage):
             rise_ms = 20
         gfx.render_text(
             f"Smooth: {int(round(in_ease * 100))}%  |  95% Rise: ~{rise_ms} ms",
-            gx + gw // 2, g2y + g2h - 14, gfx.font_small, 192, 132, 252, align="center",
+            gx + gw // 2, g2y + g2h - 10, gfx.font_small, 192, 132, 252, align="center_both",
         )
 
         # RIGHT SIDE: Curve Selector & Easing Sliders
         rx = 342
         rw = SCREEN_W - 14 - rx
-        gfx.render_text("SELECT SWING ARCH CURVE", rx + rw // 2, 72, gfx.font_small, 165, 180, 205, align="center")
-
         for idx, cname in enumerate(CURVE_NAMES):
-            by = 90 + idx * 34
+            by = top_y + idx * 31
             is_sel = (curve == idx)
             gfx.draw_interactive_button(
-                rx, by, rw, 29, cname,
+                rx, by, rw, 27, cname,
                 active=is_sel,
                 focused=(self.focus_idx == idx),
                 active_bg=(0, 229, 255) if idx > 0 else (148, 163, 184),
@@ -130,30 +129,31 @@ class EasePage(BasePage):
                 on_click=lambda c_i=idx: self._select_curve(app, c_i),
             )
 
-        sy1 = 266
-        gfx.fill_rect(rx, sy1, rw, 42, 18, 22, 34)
+        sy1 = top_y + 158
+        gfx.fill_rect(rx, sy1, rw, 38, 18, 22, 34)
         b1 = (255, 214, 0) if self.focus_idx == 5 else (42, 54, 82)
-        gfx.draw_rect(rx, sy1, rw, 42, b1[0], b1[1], b1[2], thickness=(2 if self.focus_idx == 5 else 1))
+        gfx.draw_rect(rx, sy1, rw, 38, b1[0], b1[1], b1[2], thickness=(2 if self.focus_idx == 5 else 1))
         gfx.draw_compact_slider(
-            rx + 10, sy1 + 11, rw - 20, 20, "Joy%", in_ease * 100.0, 0.0, 100.0, "{:.0f}%",
+            rx + 10, sy1 + 9, rw - 20, 20, "Joy%", in_ease * 100.0, 0.0, 100.0, "{:.0f}%",
             focused=(self.focus_idx == 5), accent=(168, 85, 247),
             on_change=lambda v: app.robot.set_input_ease(v / 100.0),
             label_w=36, val_w=44,
         )
 
-        sy2 = 314
-        gfx.fill_rect(rx, sy2, rw, 42, 18, 22, 34)
+        sy2 = sy1 + 44
+        gfx.fill_rect(rx, sy2, rw, 38, 18, 22, 34)
         b2 = (255, 214, 0) if self.focus_idx == 6 else (42, 54, 82)
-        gfx.draw_rect(rx, sy2, rw, 42, b2[0], b2[1], b2[2], thickness=(2 if self.focus_idx == 6 else 1))
+        gfx.draw_rect(rx, sy2, rw, 38, b2[0], b2[1], b2[2], thickness=(2 if self.focus_idx == 6 else 1))
         gfx.draw_compact_slider(
-            rx + 10, sy2 + 11, rw - 20, 20, "Air", air_ms, 80.0, 450.0, "{:.0f}ms",
+            rx + 10, sy2 + 9, rw - 20, 20, "Air", air_ms, 80.0, 450.0, "{:.0f}ms",
             focused=(self.focus_idx == 6), accent=(236, 72, 153),
             on_change=app.robot.set_swing_time_ms,
             label_w=36, val_w=44,
         )
 
+        btn_y = sy2 + 44
         gfx.draw_interactive_button(
-            rx, 364, rw, 36, "SAVE EASING TO FLASH",
+            rx, btn_y, rw, 400 - btn_y, "SAVE EASING TO FLASH",
             active=True, active_bg=(0, 230, 118), font=gfx.font_small,
             on_click=lambda: (app.robot.queue_pose_update(save=True), app.show_toast("Easing Curve & Air Time Saved to Flash!")),
         )
