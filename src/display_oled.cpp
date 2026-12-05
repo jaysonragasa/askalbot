@@ -122,14 +122,16 @@ void OledDisplay::renderEyeFrame(const RobotState &state) {
     // 1. Attitude-Responsive Gaze Tracking
     // Pitch UP (>0) -> eyes shift UP (-Y); Pitch DOWN (<0) -> eyes shift DOWN (+Y)
     float targetLookY = -constrain(state.input.smoothPitch, -1.0f, 1.0f) * 14.0f;
-    // Horizontal gaze follows Roll + Turn + Strafe smoothly
+    // Horizontal gaze follows Roll + Turn + Strafe smoothly.
+    // Front-facing OLED perspective: Robot's LEFT is screen +X (viewer's right),
+    // so negate horizCmd so turning/strafing LEFT makes the robot look to its own LEFT!
     float horizCmd = constrain(
         state.input.smoothRoll * 0.65f +
         state.input.smoothTurn * 0.55f +
         state.input.smoothStrafe * 0.55f,
         -1.0f, 1.0f
     );
-    float targetLookX = horizCmd * 15.0f;
+    float targetLookX = -horizCmd * 15.0f;
     float targetRollTilt = constrain(state.input.smoothRoll, -1.0f, 1.0f) * 5.0f;
 
     lookX_    += (targetLookX - lookX_) * 0.28f;

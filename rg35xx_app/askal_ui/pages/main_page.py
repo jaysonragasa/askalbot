@@ -10,22 +10,53 @@ from ..constants import BODY_WIDTH, SCREEN_W
 class MainPage(BasePage):
     title = "1. MAIN"
     allows_robot_control = True
-    legend = "[SELECT] Tabs  |  [D-Pad+START] Toggle/Target  |  [Sticks Down-In 1.5s] ARM/DISARM  |  [X] E-STOP"
+    legend = "[SELECT] Tabs  |  [Y] R-Stick Mode  |  [B] L-Stick Mode  |  [R3] Reset Height  |  [X] E-STOP"
 
     CSC_HOLD_SEC = 1.5
+    HEIGHT_MAX_STRETCH_MM = 28.0   # +28 mm taller (sent as sz = -28 mm)
+    HEIGHT_MAX_CROUCH_MM = -35.0   # -35 mm lower  (sent as sz = +35 mm)
+    HEIGHT_RATE_MM_S = 42.0        # Smooth adjustable stretch/bend rate
+    HEIGHT_DEADZONE = 0.22         # Prevents thumb Y-drift while strafing left/right
 
     def __init__(self):
-        self.left_x_mode = "TURN"  # "TURN" (Car Ackermann radius) or "STRAFE" (Crab walk)
-        self.focus_idx = 0         # 0: Stick Mode toggle, 1: March in Place, 2: Active Bot / ALL Toggle
+        self.left_x_mode = "TURN"          # "TURN" (Car Ackermann radius) or "STRAFE" (Crab walk)
+        self.right_stick_mode = "ATTITUDE" # "ATTITUDE" (Pitch & Roll) or "HEIGHT_STRAFE" (Height & Strafe)
+        self.height_offset_mm = 0.0        # +mm = Stretch taller, -mm = Bend/crouch lower
+        self.focus_idx = 0                 # 0: L-Stick, 1: R-Stick, 2: March, 3: Active Bot / ALL
         self.csc_hold_time = 0.0
         self.csc_last_tick = -1
         self.csc_triggered = False
 
+    def on_leave(self, app):
+        # Reset temporary height offset safely on E-Stop or tab switch
+        self.height_offset_mm = 0.0
+
+    def _toggle_left_mode(self, app):
+        self.left_x_mode = "STRAFE" if self.left_x_mode == "TURN" else "TURN"
+        app.sound.play_tick(2 if self.left_x_mode == "STRAFE" else 1)
+        app.show_toast(f"Left Stick X-Axis: {self.left_x_mode} Mode")
+
+    def _toggle_right_mode(self, app):
+        if self.right_stick_mode == "ATTITUDE":
+            self.right_stick_mode = "HEIGHT_STRAFE"
+            app.sound.play_tick(2)
+            app.show_toast("Right Stick: HEIGHT (Up/Dn) + STRAFE (L/R) — Click R3 to Reset Height")
+        else:
+            self.right_stick_mode = "ATTITUDE"
+            app.sound.play_tick(1)
+            app.show_toast("Right Stick: PITCH & ROLL Attitude Mode")
+
+    def _reset_height(self, app):
+        self.height_offset_mm = 0.0
+        app.sound.play_tick(1)
+        app.show_toast("Leg Height Reset to Original (0 mm)")
+
     def _activate_toolbar_item(self, app, idx):
         if idx == 0:
-            self.left_x_mode = "STRAFE" if self.left_x_mode == "TURN" else "TURN"
-            app.show_toast(f"Left Joystick X-Axis: {self.left_x_mode} Mode")
+            self._toggle_left_mode(app)
         elif idx == 1:
+            self._toggle_right_mode(app)
+        elif idx == 2:
             if not app.robot.armed:
                 app.sound.play_error()
                 app.show_toast("Robot DISARMED — Hold Both Sticks Down-In (1.5s) to ARM")
@@ -33,7 +64,7 @@ class MainPage(BasePage):
             app.march_in_place = not app.march_in_place
             state = "ENABLED" if app.march_in_place else "DISABLED"
             app.show_toast(f"March in Place: {state}")
-        elif idx == 2:
+        elif idx == 3:
             # Cycle exclusively through bound robots + ALL (Swarm Sync)
             ok, msg = app.robot.cycle_control_target(direction=1)
             if ok:
@@ -52,6 +83,7 @@ class MainPage(BasePage):
     def _trigger_arm_toggle(self, app, cur_armed, target_label):
         want_arm = not cur_armed
         app.march_in_place = False
+        self.height_offset_mm = 0.0
 
         def on_done(ok, armed_now, mode_now):
             if ok:
@@ -119,39 +151,66 @@ class MainPage(BasePage):
                 else:
                     if mode_name == "SLEEP":
                         app.march_in_place = False
+                        self.height_offset_mm = 0.0
                     app.robot.set_mode_async(mode_name)
                     app.show_toast(f"{target_label} -> {desc}")
 
-        # 3. D-Pad Navigation on Main Page Toolbar
+        # 3. D-Pad Navigation on Main Page Toolbar (4 items)
         if app.just_pressed("LEFT") or app.just_pressed("UP"):
-            self.focus_idx = (self.focus_idx - 1) % 3
+            self.focus_idx = (self.focus_idx - 1) % 4
         elif app.just_pressed("RIGHT") or app.just_pressed("DOWN"):
-            self.focus_idx = (self.focus_idx + 1) % 3
+            self.focus_idx = (self.focus_idx + 1) % 4
 
         if (app.just_pressed("START") and not app.buttons["F"]) or app.just_pressed("L3"):
             self._activate_toolbar_item(app, self.focus_idx)
 
-        for r_btn in ("A", "B", "Y"):
-            if app.just_pressed(r_btn):
-                app.show_toast(f"Button ({r_btn}) is reserved for custom features")
+        # Quick In-Drive Stick Toggles & R3 Height Reset
+        if app.just_pressed("Y"):
+            self._toggle_right_mode(app)
+        if app.just_pressed("B"):
+            self._toggle_left_mode(app)
+        if app.just_pressed("R3"):
+            self._reset_height(app)
+        if app.just_pressed("A"):
+            app.show_toast("Button (A) is reserved for custom features")
 
-        # 4. Compute Robot Locomotion & Attitude (only when armed)
+        # 4. Compute Robot Locomotion, Attitude & Adjustable Height (only when armed)
         if not is_armed or bound_count == 0:
             app.march_in_place = False
+            self.height_offset_mm = 0.0
             app.robot.set_control(0.0, 0.0, 0.0, 0.0, 0.0, 0)
             return False
 
         fwd = -app.ly
         if self.left_x_mode == "TURN":
             turn = app.lx
-            strafe = 0.0
+            l_strafe = 0.0
         else:
             turn = 0.0
-            strafe = app.lx
+            l_strafe = app.lx
 
-        pitch = -app.ry
-        roll = app.rx
-        app.robot.set_control(fwd, turn, strafe, pitch, roll, app.march_in_place)
+        if self.right_stick_mode == "ATTITUDE":
+            pitch = -app.ry
+            roll = app.rx
+            r_strafe = 0.0
+        else:
+            pitch = 0.0
+            roll = 0.0
+            r_strafe = app.rx
+            # Hold-and-latch height offset: Push Up -> stretch (+mm), Push Down -> bend/crouch (-mm)
+            up_cmd = -app.ry
+            if abs(up_cmd) > self.HEIGHT_DEADZONE:
+                scaled = (abs(up_cmd) - self.HEIGHT_DEADZONE) / (1.0 - self.HEIGHT_DEADZONE)
+                signed_cmd = scaled if up_cmd > 0 else -scaled
+                self.height_offset_mm = max(
+                    self.HEIGHT_MAX_CROUCH_MM,
+                    min(self.HEIGHT_MAX_STRETCH_MM, self.height_offset_mm + signed_cmd * self.HEIGHT_RATE_MM_S * dt),
+                )
+
+        strafe = max(-1.0, min(1.0, l_strafe + r_strafe))
+        # Firmware fzW = initZ + sz (initZ is negative, so -height_offset_mm stretches legs taller!)
+        sz_cmd = -self.height_offset_mm
+        app.robot.set_control(fwd, turn, strafe, pitch, roll, app.march_in_place, sz=sz_cmd)
         return False
 
     def render(self, app, gfx):
@@ -169,6 +228,7 @@ class MainPage(BasePage):
 
         is_swarm = (target == "ALL" and bound_count > 0)
         target_label = f"ALL ({bound_count} BOTS)" if is_swarm else f"[{rid}]"
+        is_ht_mode = (self.right_stick_mode == "HEIGHT_STRAFE")
 
         # 1. Shoulder Mode Row: L1=TROT, L2=WALK | R2=STAND, R1=SLEEP
         sy = 70
@@ -186,39 +246,46 @@ class MainPage(BasePage):
             active_bg=(171, 71, 188), active_fg=(255, 255, 255),
         )
 
-        # 2. D-Pad Navigable Toolbar Row (y=110..146)
+        # 2. D-Pad Navigable 4-Item Toolbar Row (y=110..144)
         ty = 110
-        mode_label = f"L-STICK X: {self.left_x_mode}"
-        mode_col = (0, 229, 255) if self.left_x_mode == "TURN" else (255, 171, 0)
+        l_lbl = f"[B] L: {self.left_x_mode}"
+        l_col = (0, 229, 255) if self.left_x_mode == "TURN" else (255, 171, 0)
         gfx.draw_interactive_button(
-            14, ty, 198, 34, mode_label, active=True, focused=(self.focus_idx == 0),
-            active_bg=mode_col, font=gfx.font_label,
+            14, ty, 146, 34, l_lbl, active=True, focused=(self.focus_idx == 0),
+            active_bg=l_col, font=gfx.font_small,
+        )
+
+        r_lbl = "[Y] R: HT/STRAFE" if is_ht_mode else "[Y] R: PITCH/ROLL"
+        r_col = (255, 171, 0) if is_ht_mode else (0, 230, 118)
+        gfx.draw_interactive_button(
+            166, ty, 162, 34, r_lbl, active=True, focused=(self.focus_idx == 1),
+            active_bg=r_col, font=gfx.font_small,
         )
 
         march_label = f"MARCH: {'ON' if app.march_in_place else 'OFF'}"
         gfx.draw_interactive_button(
-            220, ty, 170, 34, march_label, active=app.march_in_place, focused=(self.focus_idx == 1),
-            active_bg=(0, 230, 118), font=gfx.font_label,
+            334, ty, 116, 34, march_label, active=app.march_in_place, focused=(self.focus_idx == 2),
+            active_bg=(0, 230, 118), font=gfx.font_small,
         )
 
         # Target Toggle Button (Cycles ONLY through your bound robots + ALL SWARM!)
         if bound_count == 0:
-            tgt_btn_lbl = "NO BOT BOUND -> [2.BIND]"
+            tgt_btn_lbl = "NO BOT [2.BIND]"
             tgt_col = (255, 171, 0)
             tgt_fg = (10, 14, 22)
         elif is_swarm:
-            tgt_btn_lbl = f"TARGET: ALL ({bound_count} BOTS)"
-            tgt_col = (217, 70, 239)  # Futuristic neon magenta for Group/Swarm Sync
+            tgt_btn_lbl = f"TARGET: ALL ({bound_count})"
+            tgt_col = (217, 70, 239)
             tgt_fg = (255, 255, 255)
         else:
             pos_idx = next((i + 1 for i, b in enumerate(bound_bots) if b["id"] == rid), 1)
-            tgt_btn_lbl = f"TARGET: [{rid}] ({pos_idx}/{bound_count})"
+            tgt_btn_lbl = f"BOT: [{rid}] {pos_idx}/{bound_count}"
             tgt_col = (0, 229, 255)
             tgt_fg = (10, 14, 22)
 
         gfx.draw_interactive_button(
-            398, ty, 228, 34, tgt_btn_lbl, active=True, focused=(self.focus_idx == 2),
-            active_bg=tgt_col, active_fg=tgt_fg, font=gfx.font_label,
+            456, ty, 170, 34, tgt_btn_lbl, active=True, focused=(self.focus_idx == 3),
+            active_bg=tgt_col, active_fg=tgt_fg, font=gfx.font_small,
         )
 
         # 3. Left Stick Panel (x=14..214)
@@ -286,20 +353,26 @@ class MainPage(BasePage):
             gfx.draw_rect(230, 160, 180, 22, 0, 230, 118)
             gfx.render_text(f"ARMED [{rid}] | {cur_mode}", 320, 171, gfx.font_small, 0, 230, 118, align="center_both")
 
-        # Artificial Horizon / Pitch & Roll Tilting Graphic
+        # Artificial Horizon / Pitch, Roll & Height Indicator
         h_cx, h_cy, h_r = 320, 224, 32
         gfx.fill_circle(h_cx, h_cy, h_r, 12, 16, 26)
         gfx.draw_circle(h_cx, h_cy, h_r, 58, 72, 108, thickness=2)
-        pitch_deg = -app.ry * 15.0
-        roll_deg = app.rx * 15.0
+        pitch_deg = 0.0 if is_ht_mode else (-app.ry * 15.0)
+        roll_deg = 0.0 if is_ht_mode else (app.rx * 15.0)
         roll_rad = math.radians(roll_deg)
-        pitch_offset = int((-app.ry) * 16)
+        # Shift center bar slightly with pitch (or height offset when in HT mode!)
+        if is_ht_mode:
+            vert_offset = int(-self.height_offset_mm / 35.0 * 18.0)
+            bar_col = (255, 196, 0)
+        else:
+            vert_offset = int((-app.ry) * 16)
+            bar_col = (0, 230, 118)
         lx1 = h_cx - int(math.cos(roll_rad) * 23)
-        ly1 = h_cy + pitch_offset - int(math.sin(roll_rad) * 23)
+        ly1 = h_cy + vert_offset - int(math.sin(roll_rad) * 23)
         lx2 = h_cx + int(math.cos(roll_rad) * 23)
-        ly2 = h_cy + pitch_offset + int(math.sin(roll_rad) * 23)
-        gfx.draw_line(lx1, ly1, lx2, ly2, 0, 230, 118)
-        gfx.fill_circle(h_cx, h_cy + pitch_offset, 4, 0, 229, 255)
+        ly2 = h_cy + vert_offset + int(math.sin(roll_rad) * 23)
+        gfx.draw_line(lx1, ly1, lx2, ly2, bar_col[0], bar_col[1], bar_col[2])
+        gfx.fill_circle(h_cx, h_cy + vert_offset, 4, 0, 229, 255)
 
         if bound_count > 0 and not cur_armed:
             gfx.render_text("Hold Sticks Down-In", 320, 264, gfx.font_small, 255, 214, 0, align="center")
@@ -308,8 +381,12 @@ class MainPage(BasePage):
             gfx.render_text("Energized in SLEEP", 320, 264, gfx.font_small, 0, 229, 255, align="center")
             gfx.render_text("Press R2: STAND", 320, 280, gfx.font_small, 0, 230, 118, align="center")
         else:
-            gfx.render_text(f"Pose X:{ix:.0f} Y:{iy:.1f} Z:{iz:.0f}", 320, 264, gfx.font_mono, 185, 200, 225, align="center")
-            gfx.render_text(f"Servo Speed: {spd:.0f} deg/s", 320, 282, gfx.font_mono, 0, 229, 255, align="center")
+            eff_z = max(-135.0, min(-45.0, iz - self.height_offset_mm))
+            gfx.render_text(f"Pose X:{ix:.0f} Y:{iy:.0f} Z:{eff_z:.0f}", 320, 264, gfx.font_mono, 185, 200, 225, align="center")
+            if abs(self.height_offset_mm) > 0.3:
+                gfx.render_text(f"Height Shift: {self.height_offset_mm:+.1f} mm", 320, 282, gfx.font_mono, 255, 196, 0, align="center")
+            else:
+                gfx.render_text(f"Servo Speed: {spd:.0f} deg/s", 320, 282, gfx.font_mono, 0, 229, 255, align="center")
 
         # [X] Emergency Stop Box
         estop_active = (time.time() < app.estop_flash_until) or app.buttons["X"]
@@ -319,22 +396,62 @@ class MainPage(BasePage):
             idle_bg=(65, 22, 28), font=gfx.font_label,
         )
 
-        # Reserved A, B, Y Indicator Pills
-        gfx.render_text("Reserved:", 236, 360, gfx.font_small, 135, 150, 175)
-        for idx, r_key in enumerate(("A", "B", "Y")):
-            bx = 304 + idx * 36
-            gfx.draw_interactive_button(
-                bx, 352, 30, 26, r_key, active=app.buttons[r_key],
-                active_bg=(255, 214, 0), idle_bg=(28, 34, 52), font=gfx.font_small,
-            )
+        # Quick Hotkey Status Pills (B: L-Mode, Y: R-Mode, R3: Reset Height)
+        gfx.draw_interactive_button(
+            230, 352, 56, 28, "B:L-MD",
+            active=(self.left_x_mode == "STRAFE" or app.buttons["B"]),
+            active_bg=(255, 171, 0), idle_bg=(28, 34, 52), font=gfx.font_small,
+        )
+        gfx.draw_interactive_button(
+            292, 352, 56, 28, "Y:R-MD",
+            active=(is_ht_mode or app.buttons["Y"]),
+            active_bg=(255, 171, 0), idle_bg=(28, 34, 52), font=gfx.font_small,
+        )
+        gfx.draw_interactive_button(
+            354, 352, 56, 28, "R3:HT0",
+            active=(abs(self.height_offset_mm) > 0.3 or app.buttons["R3"]),
+            active_bg=(0, 229, 255), idle_bg=(28, 34, 52), font=gfx.font_small,
+        )
 
         # Right Stick Panel (x=426..626)
         gfx.fill_rect(426, 154, 200, 248, 18, 22, 34)
-        gfx.draw_rect(426, 154, 200, 248, 42, 54, 82)
-        gfx.render_text("RIGHT STICK (PITCH & ROLL)", 526, 164, gfx.font_small, 0, 230, 118, align="center")
-        gfx.draw_radar_gauge(526, 246, 56, app.rx, app.ry, (0, 230, 118))
-        gfx.render_text(f"PITCH: {pitch_deg:+5.1f} deg", 526, 320, gfx.font_mono, 210, 225, 245, align="center")
-        gfx.render_text(f"ROLL : {roll_deg:+5.1f} deg", 526, 344, gfx.font_mono, 210, 225, 245, align="center")
+        r_bcol = (255, 171, 0) if is_ht_mode else (42, 54, 82)
+        gfx.draw_rect(426, 154, 200, 248, r_bcol[0], r_bcol[1], r_bcol[2], thickness=(2 if is_ht_mode else 1))
+
+        if is_ht_mode:
+            gfx.render_text("R-STICK (HT + STRAFE)", 526, 164, gfx.font_small, 255, 196, 0, align="center")
+            gfx.draw_radar_gauge(514, 244, 54, app.rx, app.ry, (255, 171, 0))
+
+            # Vertical Height Offset Bar Gauge on right side of panel (x=592..608, y=190..298)
+            bx, by, bw, bh = 594, 190, 14, 108
+            gfx.fill_rect(bx, by, bw, bh, 12, 16, 26)
+            gfx.draw_rect(bx, by, bw, bh, 58, 72, 108)
+            # Zero-height reference tick (maps +28 at top, -35 at bottom)
+            span = self.HEIGHT_MAX_STRETCH_MM - self.HEIGHT_MAX_CROUCH_MM
+            zero_y = by + int((self.HEIGHT_MAX_STRETCH_MM / span) * bh)
+            cur_y = by + int(((self.HEIGHT_MAX_STRETCH_MM - self.height_offset_mm) / span) * bh)
+            cur_y = max(by + 2, min(by + bh - 2, cur_y))
+            if cur_y < zero_y:
+                gfx.fill_rect(bx + 2, cur_y, bw - 4, zero_y - cur_y, 0, 230, 118)  # Stretch = green
+            elif cur_y > zero_y:
+                gfx.fill_rect(bx + 2, zero_y, bw - 4, cur_y - zero_y, 255, 171, 0) # Crouch = amber
+            gfx.draw_line(bx - 3, zero_y, bx + bw + 3, zero_y, 210, 225, 245)
+            gfx.fill_rect(bx - 1, cur_y - 2, bw + 2, 4, 0, 229, 255)
+
+            ht_tag = "STRETCH" if self.height_offset_mm > 0.3 else ("CROUCH" if self.height_offset_mm < -0.3 else "NORMAL")
+            ht_col = (0, 230, 118) if self.height_offset_mm > 0.3 else ((255, 196, 0) if self.height_offset_mm < -0.3 else (210, 225, 245))
+            gfx.render_text(f"HT  : {self.height_offset_mm:+5.1f}mm ({ht_tag})", 526, 314, gfx.font_mono, ht_col[0], ht_col[1], ht_col[2], align="center")
+            gfx.render_text(f"STRF: {app.rx:+.2f} (L/R Crab)", 526, 336, gfx.font_mono, 210, 225, 245, align="center")
+            gfx.render_text("[R3] Reset HT  |  [Y] Pitch", 526, 360, gfx.font_small, 0, 229, 255, align="center")
+        else:
+            gfx.render_text("R-STICK (PITCH & ROLL)", 526, 164, gfx.font_small, 0, 230, 118, align="center")
+            gfx.draw_radar_gauge(526, 244, 54, app.rx, app.ry, (0, 230, 118))
+            gfx.render_text(f"PITCH: {pitch_deg:+5.1f} deg", 526, 314, gfx.font_mono, 210, 225, 245, align="center")
+            gfx.render_text(f"ROLL : {roll_deg:+5.1f} deg", 526, 336, gfx.font_mono, 210, 225, 245, align="center")
+            if abs(self.height_offset_mm) > 0.3:
+                gfx.render_text(f"HT:{self.height_offset_mm:+.0f}mm  ([R3] Reset)", 526, 360, gfx.font_small, 255, 196, 0, align="center")
+            else:
+                gfx.render_text("[Y] Switch: HT + STRAFE", 526, 360, gfx.font_small, 145, 168, 200, align="center")
 
         # 4. Live DJI CSC Arming / Disarming Progress Overlay
         if self.csc_hold_time > 0.05 and not self.csc_triggered:
