@@ -240,59 +240,140 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             dampPitchDeg = state.imu.dampPitchFilt;
             dampRollDeg  = state.imu.dampRollFilt;
 
-            // Push Reaction ("Counter the Push" COG Brace + Hard-Shove Recovery Step — STAND only!)
+            // Rough-Terrain Assist (while walking): Virtual Shock Absorber + Auto High-Step + Cadence Ease
+            if (isMovingGait) {
+                float bumpP = state.imu.pitchDeg - tgtPitchDeg;
+                float bumpR = state.imu.rollDeg  - tgtRollDeg;
+                float bumpMag = fmaxf(fabsf(bumpP), fabsf(bumpR));
+
+                if (bumpMag > 4.2f) {
+                    state.imu.roughScore = fminf(1.0f, state.imu.roughScore + 1.4f * dtSec);
+                } else {
+                    state.imu.roughScore = fmaxf(0.0f, state.imu.roughScore - 0.45f * dtSec);
+                }
+                float tgtBoost = state.imu.roughScore * 12.0f; // Up to +12 mm extra rock clearance!
+                state.imu.stepBoostMm += (tgtBoost - state.imu.stepBoostMm) * fminf(1.0f, 4.5f * dtSec);
+
+                // Soft Virtual Shock Absorber: gentle proportional relief for sudden bumps beyond +/-4.2 deg
+                float exP = (fabsf(bumpP) > 4.2f) ? (bumpP > 0 ? bumpP - 4.2f : bumpP + 4.2f) : 0.0f;
+                float exR = (fabsf(bumpR) > 4.2f) ? (bumpR > 0 ? bumpR - 4.2f : bumpR + 4.2f) : 0.0f;
+                float tgtShockP = constrain(-exP * 0.38f * antiShakeScale, -5.5f, 5.5f);
+                float tgtShockR = constrain(-exR * 0.38f * antiShakeScale, -5.5f, 5.5f);
+                state.imu.shockPitchFilt += (tgtShockP - state.imu.shockPitchFilt) * 0.18f;
+                state.imu.shockRollFilt  += (tgtShockR - state.imu.shockRollFilt)  * 0.18f;
+            } else {
+                state.imu.roughScore     = fmaxf(0.0f, state.imu.roughScore - 1.2f * dtSec);
+                state.imu.stepBoostMm    *= 0.85f;
+                state.imu.shockPitchFilt *= 0.82f;
+                state.imu.shockRollFilt  *= 0.82f;
+            }
+
+            // Push Reaction ("Counter the Push" COG Brace + Flat-Slide Counter-Step — STAND only!)
             if (state.imu.pushRecoveryEnabled && userMoveMag < 0.08f && !state.input.stepInPlace && state.imu.autoTuneStage == 0) {
                 float pRate = state.imu.pitchRateDps;
                 float rRate = state.imu.rollRateDps;
-                float threshDeg = constrain(state.imu.pushThreshDeg, 5.0f, 20.0f);
+                float linX  = state.imu.linAccX; // +m/s^2 = slid FORWARD
+                float linY  = state.imu.linAccY; // +m/s^2 = slid LEFT
+                float threshDeg  = constrain(state.imu.pushThreshDeg, 5.0f, 20.0f);
                 float rateThresh = threshDeg * 6.5f;
+                // Linear-accel slide thresholds scale cleanly with Push° slider (at 10 deg: 0.13g brace, 0.19g step!)
+                float slideScale       = threshDeg / 10.0f;
+                float slideBraceThresh = constrain(1.25f * slideScale, 0.85f, 2.5f);
+                float slideStepThresh  = constrain(1.90f * slideScale, 1.35f, 3.8f);
 
+                bool cooldownOk = (long)(nowMs - state.imu.lastRecoveryEndMs) > 650L;
+
+                // Level 1A: Tilt/Gyro Counter-Lean COG Brace
                 float targetBraceX = constrain(rawErrP * 0.85f + pRate * 0.06f, -15.0f, 15.0f);
                 float targetBraceY = constrain(rawErrR * 0.85f + rRate * 0.06f, -15.0f, 15.0f);
                 if (fabsf(rawErrP) < 3.5f && fabsf(pRate) < 22.0f) targetBraceX = 0.0f;
                 if (fabsf(rawErrR) < 3.5f && fabsf(rRate) < 22.0f) targetBraceY = 0.0f;
-                state.imu.pushShiftX += (targetBraceX - state.imu.pushShiftX) * 0.22f;
-                state.imu.pushShiftY += (targetBraceY - state.imu.pushShiftY) * 0.22f;
+
+                // Level 1B: Flat Slippery-Floor Slide Detection (triggers even at 0 deg tilt!)
+                float linMag = sqrtf(linX * linX + linY * linY);
+                if (linMag > slideBraceThresh && state.imu.recoveryUntilMs == 0 && cooldownOk) {
+                    // Lean COG strongly opposite to slide direction + subtle 4mm athletic stance drop
+                    state.imu.slideHoldX = constrain(-linX * 6.5f, -18.0f, 18.0f);
+                    state.imu.slideHoldY = constrain(-linY * 6.5f, -18.0f, 18.0f);
+                    state.imu.slideBraceUntilMs = nowMs + 650;
+                    state.imu.pushFlashUntilMs  = nowMs + 1200;
+                }
+
+                bool slideBracing = (state.imu.slideBraceUntilMs != 0 && (long)(state.imu.slideBraceUntilMs - nowMs) > 0);
+                float targetCrouchZ = 0.0f;
+                if (slideBracing) {
+                    targetBraceX  = constrain(targetBraceX + state.imu.slideHoldX, -18.0f, 18.0f);
+                    targetBraceY  = constrain(targetBraceY + state.imu.slideHoldY, -18.0f, 18.0f);
+                    targetCrouchZ = 4.0f; // Subtle 4 mm drop (lean + counter-step does the work, not squatting!)
+                } else {
+                    state.imu.slideBraceUntilMs = 0;
+                    state.imu.slideHoldX = 0.0f;
+                    state.imu.slideHoldY = 0.0f;
+                }
+
+                state.imu.pushShiftX += (targetBraceX  - state.imu.pushShiftX) * 0.25f;
+                state.imu.pushShiftY += (targetBraceY  - state.imu.pushShiftY) * 0.25f;
+                state.imu.pushShiftZ += (targetCrouchZ - state.imu.pushShiftZ) * 0.22f;
 
                 if (fabsf(pRate) > (rateThresh * 0.60f) || fabsf(rRate) > (rateThresh * 0.60f)) {
                     state.imu.pushFlashUntilMs = nowMs + 1100;
                 }
 
-                bool hardPush = (fabsf(rawErrP) > threshDeg) || (fabsf(rawErrR) > threshDeg) ||
-                                (fabsf(pRate) > rateThresh)  || (fabsf(rRate) > rateThresh);
-                bool cooldownOk = (long)(nowMs - state.imu.lastRecoveryEndMs) > 450L;
-                if (hardPush && state.imu.recoveryUntilMs == 0 && cooldownOk) {
+                // Level 2: Hard-Push / Slide Counter-Step
+                bool hardTiltPush  = (fabsf(rawErrP) > threshDeg) || (fabsf(rawErrR) > threshDeg) ||
+                                     (fabsf(pRate) > rateThresh)  || (fabsf(rRate) > rateThresh);
+                bool hardSlidePush = (linMag > slideStepThresh);
+                if ((hardTiltPush || hardSlidePush) && state.imu.recoveryUntilMs == 0 && cooldownOk) {
                     float dirFwd = 0.0f;
                     float dirStr = 0.0f;
-                    if (fabsf(rawErrP) > threshDeg * 0.65f || fabsf(pRate) > rateThresh * 0.75f) {
-                        dirFwd = (rawErrP + pRate * 0.12f < 0.0f) ? 0.55f : -0.55f;
-                    }
-                    if (fabsf(rawErrR) > threshDeg * 0.65f || fabsf(rRate) > rateThresh * 0.75f) {
-                        dirStr = (rawErrR + rRate * 0.12f > 0.0f) ? 0.65f : -0.65f;
+                    if (hardTiltPush) {
+                        if (fabsf(rawErrP) > threshDeg * 0.65f || fabsf(pRate) > rateThresh * 0.75f) {
+                            dirFwd = (rawErrP + pRate * 0.12f < 0.0f) ? 0.65f : -0.65f;
+                        }
+                        if (fabsf(rawErrR) > threshDeg * 0.65f || fabsf(rRate) > rateThresh * 0.75f) {
+                            dirStr = (rawErrR + rRate * 0.12f > 0.0f) ? 0.70f : -0.70f;
+                        }
+                    } else if (hardSlidePush) {
+                        // Slid flat -> dig in & counter-step decisively opposite to the slide!
+                        if (fabsf(linX) > slideStepThresh * 0.40f) {
+                            dirFwd = (linX > 0.0f) ? -0.75f : 0.75f; // Slid forward -> step back!
+                        }
+                        if (fabsf(linY) > slideStepThresh * 0.40f) {
+                            dirStr = (linY > 0.0f) ? 0.78f : -0.78f; // Slid left (+Y) -> strafe right (+strafe)!
+                        }
                     }
                     if (fabsf(dirFwd) > 0.1f || fabsf(dirStr) > 0.1f) {
                         state.imu.recFwd    = dirFwd;
                         state.imu.recStrafe = dirStr;
-                        state.imu.recoveryUntilMs  = nowMs + 500;
+                        state.imu.recoveryUntilMs  = nowMs + 680;
                         state.imu.pushFlashUntilMs = nowMs + 1400;
                     }
                 }
             } else {
                 state.imu.pushShiftX *= 0.85f;
                 state.imu.pushShiftY *= 0.85f;
+                state.imu.pushShiftZ *= 0.85f;
+                state.imu.slideBraceUntilMs = 0;
                 if (userMoveMag >= 0.08f) state.imu.recoveryUntilMs = 0;
             }
         }
     } else {
-        state.imu.balPitchDeg   *= 0.86f;
-        state.imu.balRollDeg    *= 0.86f;
-        state.imu.dampPitchFilt *= 0.80f;
-        state.imu.dampRollFilt  *= 0.80f;
-        state.imu.pushShiftX    *= 0.86f;
-        state.imu.pushShiftY    *= 0.86f;
-        state.imu.oscScore      *= 0.85f;
+        state.imu.balPitchDeg    *= 0.86f;
+        state.imu.balRollDeg     *= 0.86f;
+        state.imu.dampPitchFilt  *= 0.80f;
+        state.imu.dampRollFilt   *= 0.80f;
+        state.imu.shockPitchFilt *= 0.80f;
+        state.imu.shockRollFilt  *= 0.80f;
+        state.imu.roughScore     *= 0.85f;
+        state.imu.stepBoostMm    *= 0.85f;
+        state.imu.pushShiftX     *= 0.86f;
+        state.imu.pushShiftY     *= 0.86f;
+        state.imu.pushShiftZ     *= 0.86f;
+        state.imu.oscScore       *= 0.85f;
+        state.imu.slideBraceUntilMs = 0;
         if (fabsf(state.imu.balPitchDeg) < 0.05f) state.imu.balPitchDeg = 0.0f;
         if (fabsf(state.imu.balRollDeg)  < 0.05f) state.imu.balRollDeg  = 0.0f;
+        if (fabsf(state.imu.pushShiftZ)  < 0.05f) state.imu.pushShiftZ  = 0.0f;
         state.imu.recoveryUntilMs = 0;
     }
 
@@ -308,8 +389,8 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         }
     }
 
-    float pitchRad = degToRad(constrain(tgtPitchDeg + state.imu.balPitchDeg + dampPitchDeg, -22.0f, 22.0f));
-    float rollRad  = degToRad(constrain(tgtRollDeg  + state.imu.balRollDeg  + dampRollDeg,  -22.0f, 22.0f));
+    float pitchRad = degToRad(constrain(tgtPitchDeg + state.imu.balPitchDeg + dampPitchDeg + state.imu.shockPitchFilt, -22.0f, 22.0f));
+    float rollRad  = degToRad(constrain(tgtRollDeg  + state.imu.balRollDeg  + dampRollDeg  + state.imu.shockRollFilt,  -22.0f, 22.0f));
 
     // Determine if a Locomotion Gait (WALK or TROT) is active
     float moveMag = sqrtf(effFwd * effFwd + effTurn * effTurn + effStrafe * effStrafe);
@@ -340,7 +421,10 @@ void GaitEngine::update(RobotState &state, float dtSec) {
                               ? 0.65f
                               : constrain(moveMag, 0.25f, 1.0f);
         float baseCycleHz = isTrot ? 1.30f : 0.85f;
-        float cycleHz = baseCycleHz * speedFactor * cmdFactor;
+        float terrainCadence = (state.imu.connected && state.imu.balanceEnabled)
+                                   ? (1.0f - 0.18f * state.imu.roughScore)
+                                   : 1.0f;
+        float cycleHz = baseCycleHz * speedFactor * cmdFactor * terrainCadence;
 
         float swingTimeSec = constrain(state.gait.swingTimeMs, 80.0f, 450.0f) / 1000.0f;
         swingDuty = constrain(swingTimeSec * cycleHz, 0.06f, maxSwingDuty);
@@ -369,7 +453,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
 
         float fxW = frontSign * halfL + state.pose.initX - (state.input.smoothShiftX + state.imu.pushShiftX);
         float fyW = leftSign  * (halfW + state.pose.initY) - (state.input.smoothShiftY + state.imu.pushShiftY);
-        float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ, -135.0f, -45.0f);
+        float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ + state.imu.pushShiftZ, -135.0f, -45.0f);
 
         // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad)
         float cp = cosf(pitchRad), sp = sinf(pitchRad);
@@ -423,7 +507,8 @@ void GaitEngine::update(RobotState &state, float dtSec) {
 
                 gaitX = -halfStrideX + (2.0f * halfStrideX) * sHoriz;
                 gaitY = -halfStrideY + (2.0f * halfStrideY) * sHoriz;
-                gaitZ = state.gait.walkStepHeight * zArch;
+                float effStepH = constrain(state.gait.walkStepHeight + state.imu.stepBoostMm, 8.0f, 42.0f);
+                gaitZ = effStepH * zArch;
             } else {
                 state.legInSwing[i] = false;
                 float s = (legPhase - swingDuty) / (1.0f - swingDuty);

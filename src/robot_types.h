@@ -73,6 +73,8 @@ struct ImuState {
     volatile float   accelX           = 0.0f;  // Robot Forward accel (m/s^2)
     volatile float   accelY           = 0.0f;  // Robot Left accel (m/s^2)
     volatile float   accelZ           = 9.81f; // Robot Up accel (m/s^2)
+    volatile float   linAccX          = 0.0f;  // Gravity-compensated forward slide accel (m/s^2)
+    volatile float   linAccY          = 0.0f;  // Gravity-compensated left slide accel (m/s^2)
     volatile bool    tippedOver       = false; // True when |pitch|>60 or |roll|>60 deg
     volatile unsigned long pushFlashUntilMs = 0;
 
@@ -92,6 +94,10 @@ struct ImuState {
     float balRollDeg     = 0.0f;
     float walkPitchFilt  = 0.0f; // Heavy low-pass IMU pitch during walking (rejects footsteps!)
     float walkRollFilt   = 0.0f;
+    float shockPitchFilt = 0.0f; // Soft virtual shock-absorber bump relief while walking
+    float shockRollFilt  = 0.0f;
+    float roughScore     = 0.0f; // Terrain roughness detector (0..1 -> drives Auto High-Step!)
+    float stepBoostMm    = 0.0f; // Extra swing step height clearance on bumpy terrain (0..12 mm)
     float dampPitchFilt  = 0.0f; // Filtered derivative damping (zero servo buzz)
     float dampRollFilt   = 0.0f;
     float oscScore       = 0.0f; // Live anti-shake oscillation detector (0..1)
@@ -99,6 +105,10 @@ struct ImuState {
     float prevRollRate   = 0.0f;
     float pushShiftX     = 0.0f;
     float pushShiftY     = 0.0f;
+    float pushShiftZ     = 0.0f; // Athletic crouch drop (+mm lowers torso for grip during slides!)
+    float slideHoldX     = 0.0f;
+    float slideHoldY     = 0.0f;
+    unsigned long slideBraceUntilMs   = 0;
     float recFwd         = 0.0f;
     float recStrafe      = 0.0f;
     unsigned long recoveryUntilMs     = 0;

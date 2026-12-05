@@ -42,6 +42,7 @@ void initI2CBuses() {
 
     if (!SHARED_I2C_BUS) {
         Wire1.setPins(OLED_SDA_PIN, OLED_SCL_PIN);
+        // 400 kHz Fast I2C on Wire1 for silky 25 FPS EVE eyes + rapid MPU6050 polling
         Wire1.begin(OLED_SDA_PIN, OLED_SCL_PIN, 400000UL);
         Wire1.setTimeOut(20);
     }

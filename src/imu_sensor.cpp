@@ -28,6 +28,7 @@ bool ImuSensor::writeReg(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t val) {
 bool ImuSensor::readRegs(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t *buf, size_t len) {
     bus.beginTransmission(addr);
     bus.write(reg);
+    // MPU6050 & clones require Repeated-START (false) to hold the register pointer for burst read!
     if (bus.endTransmission(false) != 0) {
         return false;
     }
@@ -206,6 +207,12 @@ void ImuSensor::poll(RobotState &state) {
         rawRoll_  = accRollDeg;
         smoothPitchRate_ = 0.0f;
         smoothRollRate_  = 0.0f;
+        float pRad0 = degToRad(rawPitch_);
+        float rRad0 = degToRad(rawRoll_);
+        linBiasX_ = ax - 9.80665f * sinf(pRad0);
+        linBiasY_ = ay - 9.80665f * sinf(rRad0) * cosf(pRad0);
+        smoothLinX_ = 0.0f;
+        smoothLinY_ = 0.0f;
         filterInitialized_ = true;
     } else {
         constexpr float ALPHA = 0.96f;
@@ -213,6 +220,18 @@ void ImuSensor::poll(RobotState &state) {
         rawRoll_  = ALPHA * (rawRoll_  + rRateDps * dtSec) + (1.0f - ALPHA) * accRollDeg;
         smoothPitchRate_ = smoothPitchRate_ * 0.55f + pRateDps * 0.45f;
         smoothRollRate_  = smoothRollRate_  * 0.55f + rRateDps * 0.45f;
+
+        // Gravity-compensated horizontal linear acceleration (detects flat slippery-floor slides!)
+        float pRad = degToRad(rawPitch_);
+        float rRad = degToRad(rawRoll_);
+        float rawLinX = ax - 9.80665f * sinf(pRad);
+        float rawLinY = ay - 9.80665f * sinf(rRad) * cosf(pRad);
+        // Slow adaptive baseline strips static sensor bias so resting linear accel stays ~0.00 m/s^2
+        linBiasX_ += (rawLinX - linBiasX_) * 0.02f;
+        linBiasY_ += (rawLinY - linBiasY_) * 0.02f;
+        // Snappy 0.70 weight preserves crisp short hand-push/slide peaks!
+        smoothLinX_ = smoothLinX_ * 0.30f + (rawLinX - linBiasX_) * 0.70f;
+        smoothLinY_ = smoothLinY_ * 0.30f + (rawLinY - linBiasY_) * 0.70f;
     }
 
     if (state.imu.calibRequested) {
@@ -233,5 +252,7 @@ void ImuSensor::poll(RobotState &state) {
     state.imu.accelX       = ax;
     state.imu.accelY       = ay;
     state.imu.accelZ       = az;
+    state.imu.linAccX      = smoothLinX_;
+    state.imu.linAccY      = smoothLinY_;
     state.imu.tippedOver   = (fabsf(pitchTrimmed) > 60.0f || fabsf(rollTrimmed) > 60.0f);
 }

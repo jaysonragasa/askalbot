@@ -503,6 +503,8 @@ void WebApi::handleImu() {
                   ",\"roll\":" + String((float)state_.imu.rollDeg, 1) +
                   ",\"pRate\":" + String((float)state_.imu.pitchRateDps, 1) +
                   ",\"rRate\":" + String((float)state_.imu.rollRateDps, 1) +
+                  ",\"linX\":" + String((float)state_.imu.linAccX, 2) +
+                  ",\"linY\":" + String((float)state_.imu.linAccY, 2) +
                   ",\"bal\":" + String(state_.imu.balanceEnabled ? "true" : "false") +
                   ",\"push\":" + String(state_.imu.pushRecoveryEnabled ? "true" : "false") +
                   ",\"gain\":" + String((float)state_.imu.balanceGain, 2) +
@@ -534,10 +536,10 @@ void WebApi::handleI2cScan() {
         return arr;
     };
 
-    // Pause Core 0 Wire1 traffic briefly via OTA flag? Just scan Wire safely, and Wire1 quick scan
+    // Scan Wire (Core 1 bus) only — never touch Wire1 from Core 1 while Core 0 owns OLED+IMU!
     String w0 = scanBus(Wire);
-    String w1 = SHARED_I2C_BUS ? "[]" : scanBus(Wire1);
-    String json = "{\"wire\":" + w0 + ",\"wire1\":" + w1 +
+    String json = "{\"wire\":" + w0 +
+                  ",\"oledConnected\":" + String(state_.telemetry.oledConnected ? "true" : "false") +
                   ",\"imuConnected\":" + String(state_.imu.connected ? "true" : "false") +
                   ",\"imuAddr\":" + String((int)state_.imu.i2cAddr) + "}";
     server_.send(200, "application/json", json);

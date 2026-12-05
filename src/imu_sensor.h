@@ -47,4 +47,8 @@ private:
     float rawRoll_  = 0.0f;
     float smoothPitchRate_ = 0.0f;
     float smoothRollRate_  = 0.0f;
+    float linBiasX_ = 0.0f;
+    float linBiasY_ = 0.0f;
+    float smoothLinX_ = 0.0f;
+    float smoothLinY_ = 0.0f;
 };
