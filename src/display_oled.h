@@ -21,7 +21,9 @@ private:
 
     static void taskEntry(void *param);
     void taskLoop();
+    void renderActivePage(const RobotState &state);
     void renderTelemetryFrame(const RobotState &state);
+    void renderEyeFrame(const RobotState &state);
 
     TwoWire &wire_;
     uint8_t addr_;
@@ -31,4 +33,14 @@ private:
     SemaphoreHandle_t bufferMutex_ = nullptr;
     volatile bool frameReady_ = false;
     bool connected_ = false;
+
+    // Animated Eye state (runs exclusively on Core 0!)
+    float lookX_ = 0.0f;
+    float lookY_ = 0.0f;
+    float rollTilt_ = 0.0f;
+    float sleepOpen_ = 1.0f;
+    unsigned long nextBlinkMs_ = 0;
+    unsigned long blinkStartMs_ = 0;
+    bool blinking_ = false;
+    bool doubleBlinkPending_ = false;
 };

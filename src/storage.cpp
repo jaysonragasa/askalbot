@@ -34,6 +34,16 @@ void ConfigStorage::load(RobotState &state) {
     // Persistent Controller Binding
     state.binding.boundControllerId = prefs_.getString("boundCtrl", "");
 
+    // OLED Screen & Animated Eye settings
+    state.screen.page       = prefs_.getInt("scr_page",  state.screen.page);
+    state.screen.flip       = prefs_.getBool("scr_flip", state.screen.flip);
+    state.screen.scanlines  = prefs_.getBool("eye_scan", state.screen.scanlines);
+    state.screen.eyeMood    = prefs_.getInt("eye_mood",  state.screen.eyeMood);
+    state.screen.eyeWidth   = prefs_.getInt("eye_w",     state.screen.eyeWidth);
+    state.screen.eyeHeight  = prefs_.getInt("eye_h",     state.screen.eyeHeight);
+    state.screen.eyeRadius  = prefs_.getInt("eye_r",     state.screen.eyeRadius);
+    state.screen.eyeSpacing = prefs_.getInt("eye_sp",    state.screen.eyeSpacing);
+
     // 12-Servo Calibration
     for (int i = 0; i < NUM_LEGS; i++) {
         for (int j = 0; j < NUM_JOINTS; j++) {
@@ -75,6 +85,14 @@ void ConfigStorage::savePose(const RobotState &state) {
     prefs_.putFloat("l_s2y",     state.linkage.s2y);
     prefs_.putFloat("l_bodyL",   state.linkage.bodyLength);
     prefs_.putFloat("l_bodyW",   state.linkage.bodyWidth);
+    prefs_.putInt("scr_page",    state.screen.page);
+    prefs_.putBool("scr_flip",   state.screen.flip);
+    prefs_.putBool("eye_scan",   state.screen.scanlines);
+    prefs_.putInt("eye_mood",    state.screen.eyeMood);
+    prefs_.putInt("eye_w",       state.screen.eyeWidth);
+    prefs_.putInt("eye_h",       state.screen.eyeHeight);
+    prefs_.putInt("eye_r",       state.screen.eyeRadius);
+    prefs_.putInt("eye_sp",      state.screen.eyeSpacing);
     prefs_.end();
     poseDirty_ = false;
 }

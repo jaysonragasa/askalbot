@@ -29,6 +29,7 @@ private:
     void handleControl();
     void handlePose();
     void handleLinkage();
+    void handleScreen();
     void handleCalib();
     void handleCalibSave();
     void handleCalibReset();

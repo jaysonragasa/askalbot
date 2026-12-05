@@ -146,14 +146,24 @@ void DiscoveryService::handleCommandPacket(const char *json, RobotState &state,
         state.disarmingPending = false;
         if (strcmp(m, "STAND") == 0) {
             state.currentMode = MODE_STAND;
+            if (state.screen.eyeMood == EYE_MOOD_SLEEP) {
+                state.screen.eyeMood = EYE_MOOD_NORMAL;
+            }
         } else if (strcmp(m, "WALK") == 0) {
             state.currentMode = MODE_WALK;
             state.lastActiveGait = MODE_WALK;
+            if (state.screen.eyeMood == EYE_MOOD_SLEEP) {
+                state.screen.eyeMood = EYE_MOOD_NORMAL;
+            }
         } else if (strcmp(m, "TROT") == 0) {
             state.currentMode = MODE_TROT;
             state.lastActiveGait = MODE_TROT;
+            if (state.screen.eyeMood == EYE_MOOD_SLEEP) {
+                state.screen.eyeMood = EYE_MOOD_NORMAL;
+            }
         } else if (strcmp(m, "SLEEP") == 0) {
             state.currentMode = MODE_SLEEP;
+            state.screen.eyeMood = EYE_MOOD_SLEEP;
             state.zeroMotionInputs();
         }
         return;

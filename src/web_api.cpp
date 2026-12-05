@@ -24,6 +24,7 @@ void WebApi::begin() {
     server_.on("/api/control", HTTP_POST, [this]() { handleControl(); });
     server_.on("/api/pose", HTTP_POST, [this]() { handlePose(); });
     server_.on("/api/linkage", HTTP_POST, [this]() { handleLinkage(); });
+    server_.on("/api/screen", HTTP_POST, [this]() { handleScreen(); });
     server_.on("/api/calib", HTTP_POST, [this]() { handleCalib(); });
     server_.on("/api/calib/save", HTTP_POST, [this]() { handleCalibSave(); });
     server_.on("/api/calib/reset", HTTP_POST, [this]() { handleCalibReset(); });
@@ -103,6 +104,15 @@ void WebApi::handleGetConfig() {
     json += "\"s2y\":" + String(state_.linkage.s2y, 1) + ",";
     json += "\"bodyL\":" + String(state_.linkage.bodyLength, 1) + ",";
     json += "\"bodyW\":" + String(state_.linkage.bodyWidth, 1) + "},";
+    json += "\"screen\":{";
+    json += "\"page\":" + String((int)state_.screen.page) + ",";
+    json += "\"flip\":" + String(state_.screen.flip ? "true" : "false") + ",";
+    json += "\"scanlines\":" + String(state_.screen.scanlines ? "true" : "false") + ",";
+    json += "\"mood\":" + String((int)state_.screen.eyeMood) + ",";
+    json += "\"eyeW\":" + String((int)state_.screen.eyeWidth) + ",";
+    json += "\"eyeH\":" + String((int)state_.screen.eyeHeight) + ",";
+    json += "\"eyeR\":" + String((int)state_.screen.eyeRadius) + ",";
+    json += "\"eyeSp\":" + String((int)state_.screen.eyeSpacing) + "},";
     json += "\"legs\":[";
     for (int i = 0; i < NUM_LEGS; i++) {
         if (i > 0) json += ",";
@@ -277,14 +287,24 @@ void WebApi::handleMode() {
             state_.disarmingPending = false;
             if (m == "STAND") {
                 state_.currentMode = MODE_STAND;
+                if (state_.screen.eyeMood == EYE_MOOD_SLEEP) {
+                    state_.screen.eyeMood = EYE_MOOD_NORMAL;
+                }
             } else if (m == "WALK") {
                 state_.currentMode = MODE_WALK;
                 state_.lastActiveGait = MODE_WALK;
+                if (state_.screen.eyeMood == EYE_MOOD_SLEEP) {
+                    state_.screen.eyeMood = EYE_MOOD_NORMAL;
+                }
             } else if (m == "TROT") {
                 state_.currentMode = MODE_TROT;
                 state_.lastActiveGait = MODE_TROT;
+                if (state_.screen.eyeMood == EYE_MOOD_SLEEP) {
+                    state_.screen.eyeMood = EYE_MOOD_NORMAL;
+                }
             } else if (m == "SLEEP") {
                 state_.currentMode = MODE_SLEEP;
+                state_.screen.eyeMood = EYE_MOOD_SLEEP;
             } else if (m == "CALIB") {
                 state_.currentMode = MODE_CALIB;
                 if (server_.hasArg("reset90") && server_.arg("reset90").toInt() == 1) {
@@ -376,6 +396,29 @@ void WebApi::handleLinkage() {
     if (server_.hasArg("bodyW"))   state_.linkage.bodyWidth  = constrain(server_.arg("bodyW").toFloat(), 50.0f, 280.0f);
 
     state_.forceServoRefresh = true;
+    if (server_.hasArg("save") && server_.arg("save").toInt() == 1) {
+        storage_.savePose(state_);
+    } else {
+        storage_.markPoseDirty(millis());
+    }
+    server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+void WebApi::handleScreen() {
+    if (!isAuthorizedController()) {
+        sendUnauthorized();
+        return;
+    }
+    state_.touchHeartbeat();
+    if (server_.hasArg("page"))      state_.screen.page       = constrain(server_.arg("page").toInt(), 0, 1);
+    if (server_.hasArg("flip"))      state_.screen.flip       = (server_.arg("flip").toInt() != 0);
+    if (server_.hasArg("scanlines")) state_.screen.scanlines  = (server_.arg("scanlines").toInt() != 0);
+    if (server_.hasArg("mood"))      state_.screen.eyeMood    = constrain(server_.arg("mood").toInt(), 0, 3);
+    if (server_.hasArg("eyeW"))      state_.screen.eyeWidth   = constrain(server_.arg("eyeW").toInt(), 12, 48);
+    if (server_.hasArg("eyeH"))      state_.screen.eyeHeight  = constrain(server_.arg("eyeH").toInt(), 12, 52);
+    if (server_.hasArg("eyeR"))      state_.screen.eyeRadius  = constrain(server_.arg("eyeR").toInt(), 0, 20);
+    if (server_.hasArg("eyeSp"))     state_.screen.eyeSpacing = constrain(server_.arg("eyeSp").toInt(), 4, 44);
+
     if (server_.hasArg("save") && server_.arg("save").toInt() == 1) {
         storage_.savePose(state_);
     } else {

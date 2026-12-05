@@ -74,6 +74,18 @@ class RobotClient:
             "bodyW": 133.2,
         }
 
+        # Robot OLED Screen & Animated Eye Settings
+        self.screen = {
+            "page": 0,       # 0 = Status Telemetry, 1 = Animated Eyes
+            "flip": False,   # False = 0 deg, True = 180 deg (upside-down mount)
+            "scanlines": True,  # WALL-E EVE style horizontal CRT scanlines
+            "mood": 0,       # 0=Normal, 1=Happy, 2=Angry, 3=Sleep
+            "eyeW": 28,      # 12..48 px
+            "eyeH": 32,      # 12..52 px
+            "eyeR": 8,       # 0..20 px
+            "eyeSp": 16,     # 4..44 px
+        }
+
         # 4 legs x 3 joints calibration state
         default_pins = [[8, 9, 10], [0, 1, 2], [12, 13, 14], [4, 5, 6]]
         self.legs = []
@@ -109,6 +121,7 @@ class RobotClient:
         self._last_udp_ping_time = 0.0
         self._pending_pose = None
         self._pending_linkage = None
+        self._pending_screen = None
         self._pending_calib = None
         self._pending_mode = None
         self._running = True
@@ -740,6 +753,19 @@ class RobotClient:
                 for k in self.linkage:
                     if k in lnk:
                         self.linkage[k] = float(lnk[k])
+            scr = data.get("screen")
+            if isinstance(scr, dict):
+                if "page" in scr:
+                    self.screen["page"] = int(scr["page"])
+                if "flip" in scr:
+                    self.screen["flip"] = bool(scr["flip"])
+                if "scanlines" in scr:
+                    self.screen["scanlines"] = bool(scr["scanlines"])
+                if "mood" in scr:
+                    self.screen["mood"] = int(scr["mood"])
+                for k in ("eyeW", "eyeH", "eyeR", "eyeSp"):
+                    if k in scr:
+                        self.screen[k] = int(scr[k])
             legs_data = data.get("legs", [])
             for l_idx in range(min(4, len(legs_data))):
                 for j_idx in range(min(3, len(legs_data[l_idx]))):
@@ -844,6 +870,10 @@ class RobotClient:
     def set_mode_async(self, mode_str, reset90=False):
         with self.lock:
             self.mode = mode_str
+            if mode_str == "SLEEP":
+                self.screen["mood"] = 3
+            elif mode_str in ("STAND", "WALK", "TROT") and self.screen.get("mood") == 3:
+                self.screen["mood"] = 0
             self._last_mode_cmd_time = time.time()
             self._pending_mode = (mode_str, 1 if reset90 else 0)
 
@@ -885,6 +915,34 @@ class RobotClient:
             p = dict(self.linkage)
             p["save"] = 1 if save else 0
             self._pending_linkage = p
+
+    def queue_screen_update(self, save=False):
+        with self.lock:
+            s = dict(self.screen)
+            self._pending_screen = {
+                "page": int(s["page"]),
+                "flip": 1 if s["flip"] else 0,
+                "scanlines": 1 if s.get("scanlines", True) else 0,
+                "mood": int(s.get("mood", 0)),
+                "eyeW": int(s["eyeW"]),
+                "eyeH": int(s["eyeH"]),
+                "eyeR": int(s["eyeR"]),
+                "eyeSp": int(s["eyeSp"]),
+                "save": 1 if save else 0,
+            }
+
+    def set_screen_param(self, key, value, lo=None, hi=None, save=False):
+        with self.lock:
+            if key in ("flip", "scanlines"):
+                self.screen[key] = bool(value)
+            else:
+                iv = int(round(value))
+                if lo is not None:
+                    iv = max(int(lo), iv)
+                if hi is not None:
+                    iv = min(int(hi), iv)
+                self.screen[key] = iv
+        self.queue_screen_update(save=save)
 
     def queue_calib_update(self, leg_idx, joint_idx, raw_mode=False):
         with self.lock:
@@ -967,6 +1025,7 @@ class RobotClient:
                 "robot_name": self.robot_name or "ASKAL",
                 "saved_at": time.strftime("%Y-%m-%d %H:%M"),
                 "linkage": dict(self.linkage),
+                "screen": dict(self.screen),
                 "pose": {
                     "initX": round(self.init_x, 1),
                     "initY": round(self.init_y, 1),
@@ -1005,12 +1064,25 @@ class RobotClient:
 
             lnk = prof.get("linkage", {})
             pose = prof.get("pose", {})
+            scr = prof.get("screen")
             legs_in = prof.get("legs", [])
 
             with self.lock:
                 for k, v in lnk.items():
                     if k in self.linkage:
                         self.linkage[k] = float(v)
+                if isinstance(scr, dict):
+                    if "page" in scr:
+                        self.screen["page"] = int(scr["page"])
+                    if "flip" in scr:
+                        self.screen["flip"] = bool(scr["flip"])
+                    if "scanlines" in scr:
+                        self.screen["scanlines"] = bool(scr["scanlines"])
+                    if "mood" in scr:
+                        self.screen["mood"] = int(scr["mood"])
+                    for k in ("eyeW", "eyeH", "eyeR", "eyeSp"):
+                        if k in scr:
+                            self.screen[k] = int(scr[k])
                 if "initX" in pose:
                     self.init_x = float(pose["initX"])
                 if "initY" in pose:
@@ -1055,6 +1127,19 @@ class RobotClient:
             for rip in ips:
                 ok1 = self._post("/api/linkage", lnk_payload, timeout=0.8, target_ip=rip)
                 ok2 = self._post("/api/pose", pose_payload, timeout=0.8, target_ip=rip)
+                if isinstance(scr, dict):
+                    scr_payload = {
+                        "page": int(self.screen["page"]),
+                        "flip": 1 if self.screen["flip"] else 0,
+                        "scanlines": 1 if self.screen.get("scanlines", True) else 0,
+                        "mood": int(self.screen.get("mood", 0)),
+                        "eyeW": int(self.screen["eyeW"]),
+                        "eyeH": int(self.screen["eyeH"]),
+                        "eyeR": int(self.screen["eyeR"]),
+                        "eyeSp": int(self.screen["eyeSp"]),
+                        "save": 1,
+                    }
+                    self._post("/api/screen", scr_payload, timeout=0.8, target_ip=rip)
                 if ok1 or ok2:
                     ok_any = True
 
@@ -1143,6 +1228,8 @@ class RobotClient:
                 self._pending_pose = None
                 p_linkage = self._pending_linkage
                 self._pending_linkage = None
+                p_screen = self._pending_screen
+                self._pending_screen = None
                 p_calib = self._pending_calib
                 self._pending_calib = None
                 ctrl_tuple = (
@@ -1200,6 +1287,11 @@ class RobotClient:
 
             if p_linkage is not None:
                 self._post("/api/linkage", p_linkage)
+                did_io = True
+
+            if p_screen is not None:
+                for rip in ips:
+                    self._post("/api/screen", p_screen, target_ip=rip)
                 did_io = True
 
             if p_calib is not None:

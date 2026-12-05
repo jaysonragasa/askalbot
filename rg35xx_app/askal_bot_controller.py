@@ -35,6 +35,7 @@ from askal_ui.pages import (
     LinkagePage,
     DancePage,
     ConfPage,
+    ScreenPage,
 )
 
 
@@ -47,7 +48,7 @@ class AskalBotControllerApp:
         self.joy = sdl.SDL_JoystickOpen(0) if sdl.SDL_NumJoysticks() > 0 else None
         self.robot = RobotClient()
 
-        # Pluggable Pages (7 roomy tabs: LEG houses POSE/SPEED/EASE; CONF houses GENERAL/CONNECTION)
+        # Pluggable Pages (8 clean tabs: LEG=POSE/SPEED/EASE, DANCE=DANCE/IDLE, CONF=GEN/CONN, SCR=OLED)
         self.pages = [
             MainPage(),
             BindPage(),
@@ -56,6 +57,7 @@ class AskalBotControllerApp:
             LinkagePage(),
             DancePage(),
             ConfPage(),
+            ScreenPage(),
         ]
         self.current_page_idx = 0
 

@@ -35,6 +35,29 @@ enum WifiSwitchTarget {
     WIFI_SWITCH_CTRL_AP = 2,
 };
 
+enum OledPage {
+    OLED_PAGE_STATUS = 0,
+    OLED_PAGE_EYE    = 1,
+};
+
+enum EyeMood {
+    EYE_MOOD_NORMAL = 0,
+    EYE_MOOD_HAPPY  = 1,
+    EYE_MOOD_ANGRY  = 2,
+    EYE_MOOD_SLEEP  = 3,
+};
+
+struct ScreenConfig {
+    volatile int  page       = OLED_PAGE_STATUS; // 0 = Telemetry Status, 1 = Animated Eyes
+    volatile bool flip       = false;            // false = 0 deg, true = 180 deg (upside-down mount)
+    volatile bool scanlines  = true;             // WALL-E EVE horizontal scanline effect
+    volatile int  eyeMood    = EYE_MOOD_NORMAL;  // 0=Normal, 1=Happy, 2=Angry, 3=Sleep
+    volatile int  eyeWidth   = 28;               // 12..48 px
+    volatile int  eyeHeight  = 32;               // 12..52 px
+    volatile int  eyeRadius  = 8;                // 0..20 px (corner radius)
+    volatile int  eyeSpacing = 16;               // 4..44 px (gap between left & right eyes)
+};
+
 // Chassis Dimensions (mm)
 constexpr float BODY_LENGTH = 243.0f; // Front-to-rear hip distance
 constexpr float BODY_WIDTH  = 133.2f; // Left-to-right hip distance
@@ -237,6 +260,7 @@ struct RobotState {
     LinkageConfig  linkage;
     PoseConfig     pose;
     GaitConfig     gait;
+    ScreenConfig   screen;
     ControlInput   input;
     RobotTelemetry telemetry;
 

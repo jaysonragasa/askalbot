@@ -1,5 +1,7 @@
 #include "display_oled.h"
 #include <WiFi.h>
+#include <esp_system.h>
+#include <math.h>
 
 OledDisplay::OledDisplay(TwoWire &bus, uint8_t i2cAddr)
     : wire_(bus),
@@ -17,6 +19,8 @@ bool OledDisplay::begin(RobotState &state) {
         if (display_.begin(SSD1306_SWITCHCAPVCC, addr_, true, false)) {
             connected_ = true;
             state.telemetry.oledConnected = true;
+            display_.setRotation(state.screen.flip ? 2 : 0);
+            nextBlinkMs_ = millis() + 2500;
             return true;
         }
     }
@@ -28,6 +32,9 @@ bool OledDisplay::begin(RobotState &state) {
 
 void OledDisplay::drawBootProgress(int step, int totalSteps, const char *statusLine) {
     if (!connected_) return;
+    if (state_) {
+        display_.setRotation(state_->screen.flip ? 2 : 0);
+    }
     display_.clearDisplay();
     display_.setTextSize(1);
     display_.setTextColor(SSD1306_WHITE);
@@ -54,14 +61,13 @@ void OledDisplay::drawBootProgress(int step, int totalSteps, const char *statusL
 }
 
 void OledDisplay::renderTelemetryFrame(const RobotState &state) {
-    unsigned long nowMs = millis();
-    bool identifying = (state.binding.identifyUntilMs != 0) &&
-                       ((long)(state.binding.identifyUntilMs - nowMs) > 0);
-    display_.invertDisplay(identifying ? (((nowMs / 150) % 2) == 0) : false);
-
     display_.clearDisplay();
     display_.setTextSize(1);
     display_.setTextColor(SSD1306_WHITE);
+
+    unsigned long nowMs = millis();
+    bool identifying = (state.binding.identifyUntilMs != 0) &&
+                       ((long)(state.binding.identifyUntilMs - nowMs) > 0);
 
     // Header: Unique Robot ID + Mode + Fleet Tag (<= 21 chars)
     bool isBound = state.binding.boundControllerId.length() > 0;
@@ -105,36 +111,192 @@ void OledDisplay::renderTelemetryFrame(const RobotState &state) {
     display_.printf("Spd:%3.0fd/s [%s]", state.gait.servoSpeedDegPerSec, stLabel);
 }
 
+void OledDisplay::renderEyeFrame(const RobotState &state) {
+    unsigned long nowMs = millis();
+
+    int eyeW  = constrain((int)state.screen.eyeWidth, 12, 48);
+    int eyeH  = constrain((int)state.screen.eyeHeight, 12, 52);
+    int eyeR  = constrain((int)state.screen.eyeRadius, 0, 20);
+    int eyeSp = constrain((int)state.screen.eyeSpacing, 4, 44);
+
+    // 1. Attitude-Responsive Gaze Tracking
+    // Pitch UP (>0) -> eyes shift UP (-Y); Pitch DOWN (<0) -> eyes shift DOWN (+Y)
+    float targetLookY = -constrain(state.input.smoothPitch, -1.0f, 1.0f) * 14.0f;
+    // Horizontal gaze follows Roll + Turn + Strafe smoothly
+    float horizCmd = constrain(
+        state.input.smoothRoll * 0.65f +
+        state.input.smoothTurn * 0.55f +
+        state.input.smoothStrafe * 0.55f,
+        -1.0f, 1.0f
+    );
+    float targetLookX = horizCmd * 15.0f;
+    float targetRollTilt = constrain(state.input.smoothRoll, -1.0f, 1.0f) * 5.0f;
+
+    lookX_    += (targetLookX - lookX_) * 0.28f;
+    lookY_    += (targetLookY - lookY_) * 0.28f;
+    rollTilt_ += (targetRollTilt - rollTilt_) * 0.28f;
+
+    // 2. Active Emotion: MODE_SLEEP / disarming forces SLEEP eyes automatically;
+    //    returning to STAND wakes them right back up to Normal (or chosen active emotion)!
+    int activeMood = constrain((int)state.screen.eyeMood, 0, 3);
+    if (state.currentMode == MODE_SLEEP || state.disarmingPending) {
+        activeMood = EYE_MOOD_SLEEP;
+    }
+
+    bool isSleepy = (activeMood == EYE_MOOD_SLEEP);
+    float targetOpen = isSleepy ? 0.16f : 1.0f;
+    sleepOpen_ += (targetOpen - sleepOpen_) * 0.20f;
+
+    // 3. Natural Randomized Blinking (every 2.4s .. 5.2s, with occasional double-blink!)
+    float blinkFactor = 1.0f;
+    if (!isSleepy) {
+        if (!blinking_ && (long)(nowMs - nextBlinkMs_) >= 0) {
+            blinking_ = true;
+            blinkStartMs_ = nowMs;
+        }
+        if (blinking_) {
+            unsigned long elapsed = nowMs - blinkStartMs_;
+            constexpr unsigned long BLINK_CLOSE_MS = 75;
+            constexpr unsigned long BLINK_HOLD_MS  = 25;
+            constexpr unsigned long BLINK_OPEN_MS  = 75;
+            constexpr unsigned long BLINK_TOTAL_MS = BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS;
+
+            if (elapsed < BLINK_CLOSE_MS) {
+                blinkFactor = 1.0f - (float)elapsed / (float)BLINK_CLOSE_MS;
+            } else if (elapsed < BLINK_CLOSE_MS + BLINK_HOLD_MS) {
+                blinkFactor = 0.0f;
+            } else if (elapsed < BLINK_TOTAL_MS) {
+                blinkFactor = (float)(elapsed - BLINK_CLOSE_MS - BLINK_HOLD_MS) / (float)BLINK_OPEN_MS;
+            } else {
+                blinking_ = false;
+                blinkFactor = 1.0f;
+                if (doubleBlinkPending_) {
+                    doubleBlinkPending_ = false;
+                    nextBlinkMs_ = nowMs + 130;
+                } else {
+                    uint32_t rnd = esp_random();
+                    doubleBlinkPending_ = ((rnd % 5) == 0); // 20% cute double-blink!
+                    nextBlinkMs_ = nowMs + 2400 + (rnd % 2800);
+                }
+            }
+        }
+    } else {
+        blinking_ = false;
+    }
+
+    // 4. Compute exact eye bounding boxes & clamp cleanly inside 128x64
+    int curH = max(4, (int)roundf(eyeH * sleepOpen_ * blinkFactor));
+    int effR = min(eyeR, min(eyeW / 2, curH / 2));
+
+    int totalW = 2 * eyeW + eyeSp;
+    int maxShiftX = max(0, (SCREEN_WIDTH - totalW) / 2 - 2);
+    int maxShiftY = max(0, (SCREEN_HEIGHT - eyeH) / 2 - 2);
+
+    int gx = constrain((int)roundf(lookX_), -maxShiftX, maxShiftX);
+    int gy = constrain((int)roundf(lookY_), -maxShiftY, maxShiftY);
+
+    int cx = SCREEN_WIDTH / 2 + gx;
+    int cy = SCREEN_HEIGHT / 2 + gy;
+
+    int leftX  = constrain(cx - eyeSp / 2 - eyeW, 1, SCREEN_WIDTH - eyeW - 1);
+    int rightX = constrain(cx + (eyeSp + 1) / 2,  1, SCREEN_WIDTH - eyeW - 1);
+
+    int tiltPx = (int)roundf(rollTilt_);
+    int leftY  = constrain(cy - curH / 2 - tiltPx, 1, SCREEN_HEIGHT - curH - 1);
+    int rightY = constrain(cy - curH / 2 + tiltPx, 1, SCREEN_HEIGHT - curH - 1);
+
+    display_.clearDisplay();
+    display_.fillRoundRect(leftX,  leftY,  eyeW, curH, effR, SSD1306_WHITE);
+    display_.fillRoundRect(rightX, rightY, eyeW, curH, effR, SSD1306_WHITE);
+
+    // 5. Emotion Lid / Brow Masks (only when eyes are open enough to read cleanly!)
+    if (curH >= 12) {
+        if (activeMood == EYE_MOOD_HAPPY) {
+            // WALL-E EVE joyful crescent smile eyes: carve curved cheek arc from bottom!
+            int arcR = max(eyeW / 2 + 2, (int)(eyeW * 0.65f));
+            int lCx = leftX + eyeW / 2;
+            int rCx = rightX + eyeW / 2;
+            int cutOff = (int)(curH * 0.46f);
+            display_.fillCircle(lCx, leftY + cutOff + arcR, arcR, SSD1306_BLACK);
+            display_.fillCircle(rCx, rightY + cutOff + arcR, arcR, SSD1306_BLACK);
+            display_.fillRect(leftX - 1,  leftY + cutOff + arcR,  eyeW + 2, curH, SSD1306_BLACK);
+            display_.fillRect(rightX - 1, rightY + cutOff + arcR, eyeW + 2, curH, SSD1306_BLACK);
+        } else if (activeMood == EYE_MOOD_ANGRY) {
+            // Fierce inward-slanted V-brow triangles across the top inner corners!
+            int browDrop = max(6, (int)(curH * 0.44f));
+            // Left eye: slants down toward right (inner) edge
+            display_.fillTriangle(
+                leftX - 1, leftY - 1,
+                leftX + eyeW + 1, leftY - 1,
+                leftX + eyeW + 1, leftY + browDrop,
+                SSD1306_BLACK
+            );
+            // Right eye: slants down toward left (inner) edge
+            display_.fillTriangle(
+                rightX - 1, rightY - 1,
+                rightX + eyeW + 1, rightY - 1,
+                rightX - 1, rightY + browDrop,
+                SSD1306_BLACK
+            );
+        }
+    }
+
+    // 6. Optional WALL-E EVE Scanlines (crisp horizontal CRT/LED scanline stripes!)
+    if (state.screen.scanlines) {
+        for (int sy = 0; sy < SCREEN_HEIGHT; sy += 3) {
+            display_.drawFastHLine(0, sy, SCREEN_WIDTH, SSD1306_BLACK);
+        }
+    }
+}
+
+void OledDisplay::renderActivePage(const RobotState &state) {
+    unsigned long nowMs = millis();
+    bool identifying = (state.binding.identifyUntilMs != 0) &&
+                       ((long)(state.binding.identifyUntilMs - nowMs) > 0);
+
+    display_.setRotation(state.screen.flip ? 2 : 0);
+    display_.invertDisplay(identifying ? (((nowMs / 150) % 2) == 0) : false);
+
+    if (state.screen.page == OLED_PAGE_EYE) {
+        renderEyeFrame(state);
+    } else {
+        renderTelemetryFrame(state);
+    }
+}
+
 void OledDisplay::taskEntry(void *param) {
     static_cast<OledDisplay *>(param)->taskLoop();
 }
 
 void OledDisplay::taskLoop() {
     for (;;) {
+        int delayMs = 150;
         if (state_ && !state_->telemetry.isOTAUpdating && connected_) {
             if (WiFi.status() == WL_CONNECTED) {
                 state_->telemetry.activeIpStr = WiFi.localIP().toString();
             }
+            bool isEye = (state_->screen.page == OLED_PAGE_EYE);
+            delayMs = isEye ? 35 : 150; // ~28 FPS smooth eyes on Core 0, 0% Core 1 impact!
 
             if (SHARED_I2C_BUS) {
                 if (!frameReady_ && bufferMutex_ &&
                     xSemaphoreTake(bufferMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-                    renderTelemetryFrame(*state_);
+                    renderActivePage(*state_);
                     frameReady_ = true;
                     xSemaphoreGive(bufferMutex_);
                 }
             } else {
-                renderTelemetryFrame(*state_);
+                renderActivePage(*state_);
                 display_.display();
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(150));
+        vTaskDelay(pdMS_TO_TICKS(delayMs));
     }
 }
 
 void OledDisplay::startTask(RobotState &state) {
     state_ = &state;
-    // Pin LCD formatting task to Core 0 with 8KB stack (Arduino loop() runs on Core 1)
+    // Pin LCD formatting & eye animation task to Core 0 (Arduino loop() runs untouched on Core 1)
     xTaskCreatePinnedToCore(
         OledDisplay::taskEntry,
         "LCD_Task",

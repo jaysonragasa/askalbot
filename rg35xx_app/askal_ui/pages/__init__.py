@@ -11,6 +11,7 @@ from .calib_page import CalibPage
 from .linkage_page import LinkagePage
 from .dance_page import DancePage
 from .conf_page import ConfPage
+from .screen_page import ScreenPage
 
 __all__ = [
     "BasePage",
@@ -24,4 +25,5 @@ __all__ = [
     "LinkagePage",
     "DancePage",
     "ConfPage",
+    "ScreenPage",
 ]
