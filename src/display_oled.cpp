@@ -119,30 +119,36 @@ void OledDisplay::renderEyeFrame(const RobotState &state) {
     int eyeR  = constrain((int)state.screen.eyeRadius, 0, 20);
     int eyeSp = constrain((int)state.screen.eyeSpacing, 4, 44);
 
-    // 1. Attitude-Responsive Gaze Tracking
+    // 1. Attitude-Responsive Gaze Tracking (joystick + live MPU6050 physical tilt!)
+    float imuPitchNorm = state.imu.connected ? constrain(state.imu.pitchDeg / 22.0f, -0.75f, 0.75f) : 0.0f;
+    float imuRollNorm  = state.imu.connected ? constrain(state.imu.rollDeg  / 22.0f, -0.75f, 0.75f) : 0.0f;
+
     // Pitch UP (>0) -> eyes shift UP (-Y); Pitch DOWN (<0) -> eyes shift DOWN (+Y)
-    float targetLookY = -constrain(state.input.smoothPitch, -1.0f, 1.0f) * 14.0f;
-    // Horizontal gaze follows Roll + Turn + Strafe smoothly.
+    float targetLookY = -constrain(state.input.smoothPitch + imuPitchNorm * 0.65f, -1.0f, 1.0f) * 14.0f;
+    // Horizontal gaze follows Roll + Turn + Strafe + real physical Roll smoothly.
     // Front-facing OLED perspective: Robot's LEFT is screen +X (viewer's right),
     // so negate horizCmd so turning/strafing LEFT makes the robot look to its own LEFT!
     float horizCmd = constrain(
         state.input.smoothRoll * 0.65f +
         state.input.smoothTurn * 0.55f +
-        state.input.smoothStrafe * 0.55f,
+        state.input.smoothStrafe * 0.55f +
+        imuRollNorm * 0.55f,
         -1.0f, 1.0f
     );
     float targetLookX = -horizCmd * 15.0f;
-    float targetRollTilt = constrain(state.input.smoothRoll, -1.0f, 1.0f) * 5.0f;
+    float targetRollTilt = constrain(state.input.smoothRoll + imuRollNorm * 0.65f, -1.0f, 1.0f) * 5.0f;
 
     lookX_    += (targetLookX - lookX_) * 0.28f;
     lookY_    += (targetLookY - lookY_) * 0.28f;
     rollTilt_ += (targetRollTilt - rollTilt_) * 0.28f;
 
     // 2. Active Emotion: MODE_SLEEP / disarming forces SLEEP eyes automatically;
-    //    returning to STAND wakes them right back up to Normal (or chosen active emotion)!
+    //    getting pushed flashes ANGRY eyes briefly; returning to STAND wakes back to Normal!
     int activeMood = constrain((int)state.screen.eyeMood, 0, 3);
     if (state.currentMode == MODE_SLEEP || state.disarmingPending) {
         activeMood = EYE_MOOD_SLEEP;
+    } else if (state.imu.pushFlashUntilMs != 0 && (long)(state.imu.pushFlashUntilMs - nowMs) > 0) {
+        activeMood = EYE_MOOD_ANGRY;
     }
 
     bool isSleepy = (activeMood == EYE_MOOD_SLEEP);
@@ -271,34 +277,46 @@ void OledDisplay::taskEntry(void *param) {
 }
 
 void OledDisplay::taskLoop() {
+    unsigned long lastOledMs = 0;
     for (;;) {
-        int delayMs = 150;
-        if (state_ && !state_->telemetry.isOTAUpdating && connected_) {
-            if (WiFi.status() == WL_CONNECTED) {
-                state_->telemetry.activeIpStr = WiFi.localIP().toString();
+        if (state_ && !state_->telemetry.isOTAUpdating) {
+            // 1. Poll MPU6050 on Wire1 at ~100 Hz right here on Core 0 (zero cross-core I2C contention!)
+            if (imu_ && imu_->isConnected()) {
+                imu_->poll(*state_);
             }
-            bool isEye = (state_->screen.page == OLED_PAGE_EYE);
-            delayMs = isEye ? 35 : 150; // ~28 FPS smooth eyes on Core 0, 0% Core 1 impact!
 
-            if (SHARED_I2C_BUS) {
-                if (!frameReady_ && bufferMutex_ &&
-                    xSemaphoreTake(bufferMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-                    renderActivePage(*state_);
-                    frameReady_ = true;
-                    xSemaphoreGive(bufferMutex_);
+            // 2. Render & flush OLED at 25 FPS (Eye page) or ~6.6 Hz (Status page)
+            unsigned long nowMs = millis();
+            bool isEye = (state_->screen.page == OLED_PAGE_EYE);
+            unsigned long oledPeriodMs = isEye ? 40 : 150;
+
+            if (connected_ && (nowMs - lastOledMs >= oledPeriodMs)) {
+                lastOledMs = nowMs;
+                if (WiFi.status() == WL_CONNECTED) {
+                    state_->telemetry.activeIpStr = WiFi.localIP().toString();
                 }
-            } else {
-                renderActivePage(*state_);
-                display_.display();
+
+                if (SHARED_I2C_BUS) {
+                    if (!frameReady_ && bufferMutex_ &&
+                        xSemaphoreTake(bufferMutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
+                        renderActivePage(*state_);
+                        frameReady_ = true;
+                        xSemaphoreGive(bufferMutex_);
+                    }
+                } else {
+                    renderActivePage(*state_);
+                    display_.display();
+                }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(delayMs));
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
-void OledDisplay::startTask(RobotState &state) {
+void OledDisplay::startTask(RobotState &state, ImuSensor *imu) {
     state_ = &state;
-    // Pin LCD formatting & eye animation task to Core 0 (Arduino loop() runs untouched on Core 1)
+    imu_   = imu;
+    // Pin Wire1 IMU + LCD task to Core 0 (Arduino loop() + PCA9685 run untouched on Core 1!)
     xTaskCreatePinnedToCore(
         OledDisplay::taskEntry,
         "LCD_Task",

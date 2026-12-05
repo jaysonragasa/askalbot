@@ -30,6 +30,8 @@ private:
     void handlePose();
     void handleLinkage();
     void handleScreen();
+    void handleImu();
+    void handleI2cScan();
     void handleCalib();
     void handleCalibSave();
     void handleCalibReset();

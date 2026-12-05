@@ -1,6 +1,7 @@
 #include "discovery.h"
 #include "display_oled.h"
 #include "gait_engine.h"
+#include "imu_sensor.h"
 #include "robot_types.h"
 #include "secrets.h"
 #include "servo_driver.h"
@@ -22,6 +23,7 @@ TwoWire &oledWire = SHARED_I2C_BUS ? Wire : Wire1;
 RobotState       robot;
 ConfigStorage    storage;
 OledDisplay      oled(oledWire, 0x3C);
+ImuSensor        imu(oledWire, Wire);
 ServoDriver      servos(Wire, 0x40);
 GaitEngine       gaitEngine;
 DiscoveryService discovery(DISCOVERY_UDP_PORT);
@@ -231,10 +233,11 @@ void setup() {
     robot.initRuntime();
     storage.load(robot);
 
-    // Step 1: I2C Buses & OLED Display
+    // Step 1: I2C Buses, OLED Display & MPU6050 IMU (all on Wire1 -> Core 0!)
     initI2CBuses();
     oled.begin(robot);
-    oled.drawBootProgress(1, 4, SHARED_I2C_BUS ? "Shared I2C (6,7) OK" : "Dual I2C (6,7|4,5)");
+    bool imuOk = imu.begin(robot);
+    oled.drawBootProgress(1, 4, imuOk ? "I2C + MPU6050 OK" : "Dual I2C (No IMU)");
     delay(200);
 
     // Step 2: PCA9685 16-Channel PWM Servo Driver (All channels OFF — DISARMED on boot!)
@@ -248,12 +251,12 @@ void setup() {
     discovery.begin();
     webApi.begin();
 
-    // Step 4: Launch Core 0 OLED Telemetry Task (Robot stays DISARMED until armed!)
+    // Step 4: Launch Core 0 Wire1 (IMU + OLED) Task (Robot stays DISARMED until armed!)
     oled.drawBootProgress(4, 4, "Ready (DISARMED)");
     delay(200);
     lastUpdateMs = millis();
 
-    oled.startTask(robot);
+    oled.startTask(robot, imu.isOnSecondaryBus() ? nullptr : &imu);
 }
 
 void loop() {
@@ -279,6 +282,9 @@ void loop() {
         lastUpdateMs = nowMs;
         if (dtSec > 0.1f) dtSec = 0.02f;
 
+        if (imu.isConnected() && imu.isOnSecondaryBus()) {
+            imu.poll(robot);
+        }
         gaitEngine.update(robot, dtSec);
         servos.stepWithSpeedLimit(robot, dtSec, nowMs);
 
@@ -295,7 +301,11 @@ void loop() {
         lastHzUpdateMs = nowMs;
     }
 
-    // Debounced Auto-Save to NVS Flash
+    // Debounced Auto-Save to NVS Flash (+ immediate save when IMU Auto-Tuner completes!)
+    if (robot.imu.autoTuneSavePending) {
+        robot.imu.autoTuneSavePending = false;
+        storage.savePose(robot);
+    }
     storage.pollAutoSave(robot, nowMs);
 
     // Yield briefly to keep WiFi/TCP stack responsive

@@ -10,7 +10,7 @@ from ..constants import BODY_WIDTH, SCREEN_W
 class MainPage(BasePage):
     title = "1. MAIN"
     allows_robot_control = True
-    legend = "[SELECT] Tabs  |  [Y] R-Stick Mode  |  [B] L-Stick Mode  |  [R3] Reset Height  |  [X] E-STOP"
+    legend = "[SELECT] Tabs  |  [A] Auto-Balance  |  [Y] R-Stick  |  [B] L-Stick  |  [R3] Ht=0  |  [X] E-STOP"
 
     CSC_HOLD_SEC = 1.5
     HEIGHT_MAX_STRETCH_MM = 28.0   # +28 mm taller (sent as sz = -28 mm)
@@ -164,15 +164,22 @@ class MainPage(BasePage):
         if (app.just_pressed("START") and not app.buttons["F"]) or app.just_pressed("L3"):
             self._activate_toolbar_item(app, self.focus_idx)
 
-        # Quick In-Drive Stick Toggles & R3 Height Reset
+        # Quick In-Drive Stick Toggles, R3 Height Reset & [A] MPU6050 Auto-Balance Toggle
+        if app.just_pressed("A"):
+            new_bal = app.robot.toggle_balance_fast()
+            app.sound.play_tick(2 if new_bal else 1)
+            with app.robot.lock:
+                imu_ok = app.robot.imu.get("ok", False)
+            if not imu_ok:
+                app.show_toast(f"MPU6050 Auto-Balance: {'ON' if new_bal else 'OFF'} (No IMU detected)")
+            else:
+                app.show_toast(f"MPU6050 Auto-Balance: {'ON (Self-Level + Push React)' if new_bal else 'OFF'}")
         if app.just_pressed("Y"):
             self._toggle_right_mode(app)
         if app.just_pressed("B"):
             self._toggle_left_mode(app)
         if app.just_pressed("R3"):
             self._reset_height(app)
-        if app.just_pressed("A"):
-            app.show_toast("Button (A) is reserved for custom features")
 
         # 4. Compute Robot Locomotion, Attitude & Adjustable Height (only when armed)
         if not is_armed or bound_count == 0:
@@ -225,6 +232,7 @@ class MainPage(BasePage):
             ix, iy, iz = app.robot.init_x, app.robot.init_y, app.robot.init_z
             spd = app.robot.servo_speed
             body_w = float(app.robot.linkage.get("bodyW", BODY_WIDTH))
+            imu = dict(app.robot.imu)
 
         is_swarm = (target == "ALL" and bound_count > 0)
         target_label = f"ALL ({bound_count} BOTS)" if is_swarm else f"[{rid}]"
@@ -353,24 +361,41 @@ class MainPage(BasePage):
             gfx.draw_rect(230, 160, 180, 22, 0, 230, 118)
             gfx.render_text(f"ARMED [{rid}] | {cur_mode}", 320, 171, gfx.font_small, 0, 230, 118, align="center_both")
 
-        # Artificial Horizon / Pitch, Roll & Height Indicator
+        # Artificial Horizon / Pitch, Roll, Live IMU & Height Indicator
         h_cx, h_cy, h_r = 320, 224, 32
         gfx.fill_circle(h_cx, h_cy, h_r, 12, 16, 26)
-        gfx.draw_circle(h_cx, h_cy, h_r, 58, 72, 108, thickness=2)
+        imu_ok = bool(imu.get("ok", False))
+        imu_bal = bool(imu.get("bal", False))
+        imu_pushed = bool(imu.get("pushed", False))
+        ring_col = (255, 82, 82) if imu_pushed else ((0, 229, 255) if (imu_ok and imu_bal) else (58, 72, 108))
+        gfx.draw_circle(h_cx, h_cy, h_r, ring_col[0], ring_col[1], ring_col[2], thickness=2)
+
+        # Draw subtle live MPU6050 chassis attitude line when IMU is connected
+        if imu_ok:
+            im_p = float(imu.get("pitch", 0.0))
+            im_r = float(imu.get("roll", 0.0))
+            im_rad = math.radians(max(-45.0, min(45.0, im_r)))
+            im_off = int(max(-18, min(18, (im_p / 25.0) * 18.0)))
+            ix1 = h_cx - int(math.cos(im_rad) * 26)
+            iy1 = h_cy + im_off - int(math.sin(im_rad) * 26)
+            ix2 = h_cx + int(math.cos(im_rad) * 26)
+            iy2 = h_cy + im_off + int(math.sin(im_rad) * 26)
+            im_col = (255, 82, 82) if imu_pushed else (0, 229, 255)
+            gfx.draw_line(ix1, iy1, ix2, iy2, im_col[0], im_col[1], im_col[2])
+
         pitch_deg = 0.0 if is_ht_mode else (-app.ry * 15.0)
         roll_deg = 0.0 if is_ht_mode else (app.rx * 15.0)
         roll_rad = math.radians(roll_deg)
-        # Shift center bar slightly with pitch (or height offset when in HT mode!)
         if is_ht_mode:
             vert_offset = int(-self.height_offset_mm / 35.0 * 18.0)
             bar_col = (255, 196, 0)
         else:
             vert_offset = int((-app.ry) * 16)
             bar_col = (0, 230, 118)
-        lx1 = h_cx - int(math.cos(roll_rad) * 23)
-        ly1 = h_cy + vert_offset - int(math.sin(roll_rad) * 23)
-        lx2 = h_cx + int(math.cos(roll_rad) * 23)
-        ly2 = h_cy + vert_offset + int(math.sin(roll_rad) * 23)
+        lx1 = h_cx - int(math.cos(roll_rad) * 20)
+        ly1 = h_cy + vert_offset - int(math.sin(roll_rad) * 20)
+        lx2 = h_cx + int(math.cos(roll_rad) * 20)
+        ly2 = h_cy + vert_offset + int(math.sin(roll_rad) * 20)
         gfx.draw_line(lx1, ly1, lx2, ly2, bar_col[0], bar_col[1], bar_col[2])
         gfx.fill_circle(h_cx, h_cy + vert_offset, 4, 0, 229, 255)
 
@@ -383,8 +408,12 @@ class MainPage(BasePage):
         else:
             eff_z = max(-135.0, min(-45.0, iz - self.height_offset_mm))
             gfx.render_text(f"Pose X:{ix:.0f} Y:{iy:.0f} Z:{eff_z:.0f}", 320, 264, gfx.font_mono, 185, 200, 225, align="center")
-            if abs(self.height_offset_mm) > 0.3:
+            if imu_pushed:
+                gfx.render_text("PUSH DETECTED! BRACING", 320, 282, gfx.font_small, 255, 100, 100, align="center")
+            elif abs(self.height_offset_mm) > 0.3:
                 gfx.render_text(f"Height Shift: {self.height_offset_mm:+.1f} mm", 320, 282, gfx.font_mono, 255, 196, 0, align="center")
+            elif imu_ok and imu_bal:
+                gfx.render_text(f"BAL ON | P:{imu['pitch']:+.1f} R:{imu['roll']:+.1f}", 320, 282, gfx.font_mono, 0, 230, 118, align="center")
             else:
                 gfx.render_text(f"Servo Speed: {spd:.0f} deg/s", 320, 282, gfx.font_mono, 0, 229, 255, align="center")
 
@@ -396,19 +425,24 @@ class MainPage(BasePage):
             idle_bg=(65, 22, 28), font=gfx.font_label,
         )
 
-        # Quick Hotkey Status Pills (B: L-Mode, Y: R-Mode, R3: Reset Height)
+        # Quick Hotkey Status Pills (A: Balance, B: L-Mode, Y: R-Mode, R3: Reset Height)
         gfx.draw_interactive_button(
-            230, 352, 56, 28, "B:L-MD",
+            228, 352, 43, 28, "A:BAL",
+            active=(imu_bal or app.buttons["A"]),
+            active_bg=(0, 230, 118), idle_bg=(28, 34, 52), font=gfx.font_small,
+        )
+        gfx.draw_interactive_button(
+            275, 352, 43, 28, "B:L",
             active=(self.left_x_mode == "STRAFE" or app.buttons["B"]),
             active_bg=(255, 171, 0), idle_bg=(28, 34, 52), font=gfx.font_small,
         )
         gfx.draw_interactive_button(
-            292, 352, 56, 28, "Y:R-MD",
+            322, 352, 43, 28, "Y:R",
             active=(is_ht_mode or app.buttons["Y"]),
             active_bg=(255, 171, 0), idle_bg=(28, 34, 52), font=gfx.font_small,
         )
         gfx.draw_interactive_button(
-            354, 352, 56, 28, "R3:HT0",
+            369, 352, 43, 28, "R3:0",
             active=(abs(self.height_offset_mm) > 0.3 or app.buttons["R3"]),
             active_bg=(0, 229, 255), idle_bg=(28, 34, 52), font=gfx.font_small,
         )

@@ -64,6 +64,11 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 0. Disarmed Mode (PWM OFF — legs stay completely limp/relaxed on boot & after disarm)
     if (!state.armed || state.currentMode == MODE_DISARMED) {
         state.gaitCurrentlyWalking = false;
+        state.imu.balPitchDeg = 0.0f;
+        state.imu.balRollDeg  = 0.0f;
+        state.imu.pushShiftX  = 0.0f;
+        state.imu.pushShiftY  = 0.0f;
+        state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
             state.legInSwing[i] = false;
         }
@@ -73,6 +78,11 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 1. Calibration Mode (Each servo follows its individual 0..180 deg test slider)
     if (state.currentMode == MODE_CALIB) {
         state.gaitCurrentlyWalking = false;
+        state.imu.balPitchDeg = 0.0f;
+        state.imu.balRollDeg  = 0.0f;
+        state.imu.pushShiftX  = 0.0f;
+        state.imu.pushShiftY  = 0.0f;
+        state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
             for (int j = 0; j < NUM_JOINTS; j++) {
                 state.servoRuntime[i][j].targetAngle = state.calibAngle[i][j];
@@ -84,6 +94,11 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 2. Sleep Pose Mode (Direct safe servo parking angles — respects offset & invert)
     if (state.currentMode == MODE_SLEEP) {
         state.gaitCurrentlyWalking = false;
+        state.imu.balPitchDeg = 0.0f;
+        state.imu.balRollDeg  = 0.0f;
+        state.imu.pushShiftX  = 0.0f;
+        state.imu.pushShiftY  = 0.0f;
+        state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
             state.legInSwing[i] = false;
             state.servoRuntime[i][0].targetAngle = state.pose.sleepCoxaDeg;
@@ -96,26 +111,223 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 3. Apply Optional Input & Attitude Easing (Low-Pass Exponential Ramp)
     applyInputEasing(state.input, state.gait.inputEase);
 
-    // Body Attitude Offsets from Right Joystick (Max +/- 15 degrees)
-    float pitchRad = degToRad(state.input.smoothPitch * 15.0f);
-    float rollRad  = degToRad(state.input.smoothRoll * 15.0f);
+    unsigned long nowMs = millis();
+
+    // User Body Attitude Targets from Right Joystick (Max +/- 15 degrees)
+    float tgtPitchDeg = state.input.smoothPitch * 15.0f;
+    float tgtRollDeg  = state.input.smoothRoll  * 15.0f;
+
+    float userMoveMag = sqrtf(state.input.smoothFwd * state.input.smoothFwd +
+                              state.input.smoothTurn * state.input.smoothTurn +
+                              state.input.smoothStrafe * state.input.smoothStrafe);
+    if (userMoveMag > 1.0f) userMoveMag = 1.0f;
+
+    // 3a. Optional 3.4-Second Closed-Loop Step-Response Auto-Tuner (runs safely in STAND)
+    if (state.imu.autoTuneStage >= 1 && state.imu.autoTuneStage <= 3) {
+        if (!state.imu.connected || state.imu.tippedOver || userMoveMag > 0.10f) {
+            state.imu.autoTuneStage = 0; // Abort cleanly if user drives or IMU missing
+        } else {
+            float elapsed = (nowMs - state.imu.autoTuneStartMs) / 1000.0f;
+            if (elapsed < 0.7f) {
+                state.imu.autoTuneStage = 1;
+                tgtPitchDeg = 0.0f;
+                tgtRollDeg  = 0.0f;
+                state.imu.atPeakPitch = 0.0f;
+                state.imu.atReachedTarget = false;
+                state.imu.atOscCount = 0;
+                state.imu.atRiseTimeSec = 0.45f;
+                state.imu.atPrevErr = 0.0f;
+            } else if (elapsed < 2.1f) {
+                state.imu.autoTuneStage = 2;
+                tgtPitchDeg = 6.0f; // Gentle +6 deg test pulse
+                tgtRollDeg  = 0.0f;
+                float p = state.imu.pitchDeg;
+                if (p > state.imu.atPeakPitch) state.imu.atPeakPitch = p;
+                if (!state.imu.atReachedTarget && p >= 4.5f) {
+                    state.imu.atReachedTarget = true;
+                    state.imu.atRiseTimeSec = fmaxf(0.08f, elapsed - 0.7f);
+                }
+                float e = p - 6.0f;
+                if ((e * state.imu.atPrevErr) < -0.25f) state.imu.atOscCount++;
+                state.imu.atPrevErr = e;
+            } else if (elapsed < 3.3f) {
+                state.imu.autoTuneStage = 3;
+                tgtPitchDeg = 0.0f; // Return smoothly to 0 deg & count settling ring
+                tgtRollDeg  = 0.0f;
+                float e = state.imu.pitchDeg;
+                if ((e * state.imu.atPrevErr) < -0.25f) state.imu.atOscCount++;
+                state.imu.atPrevErr = e;
+            } else {
+                // Compute critically-damped Gain & Damp tailored to THIS robot's servos & inertia!
+                float overshoot = fmaxf(0.0f, state.imu.atPeakPitch - 6.0f);
+                float rise = constrain(state.imu.atRiseTimeSec, 0.10f, 0.90f);
+                // Slower servos need lower gain to avoid phase-lag shake; overshoot/oscillations reduce gain
+                float baseGain = 0.95f - (rise - 0.15f) * 0.45f;
+                baseGain -= overshoot * 0.08f;
+                baseGain -= (float)state.imu.atOscCount * 0.06f;
+                state.imu.balanceGain = constrain(roundf(baseGain * 20.0f) / 20.0f, 0.35f, 1.15f);
+
+                // Keep gyro damping gentle on 50Hz analog servos so footsteps never kick back
+                float baseDamp = (state.imu.atOscCount >= 2 || overshoot > 1.5f) ? 0.02f : 0.03f;
+                if (rise > 0.45f) baseDamp = 0.01f;
+                state.imu.balanceDamp = constrain(baseDamp, 0.01f, 0.05f);
+
+                state.imu.balPitchDeg = 0.0f;
+                state.imu.balRollDeg  = 0.0f;
+                state.imu.oscScore    = 0.0f;
+                state.imu.autoTuneStage = 4; // Done!
+                state.imu.autoTuneSavePending = true;
+            }
+        }
+    }
+
+    // 3b. Closed-Loop MPU6050 Auto-Balance (Dual-Regime Stand vs Walk + Live Anti-Shake) & Push Recovery
+    float effFwd    = state.input.smoothFwd;
+    float effTurn   = state.input.smoothTurn;
+    float effStrafe = state.input.smoothStrafe;
+    bool  recoveryStepping = false;
+    bool  isMovingGait = (userMoveMag > 0.08f) || state.input.stepInPlace || (state.imu.recoveryUntilMs != 0);
+
+    float dampPitchDeg = 0.0f;
+    float dampRollDeg  = 0.0f;
+
+    if (state.imu.connected && state.imu.balanceEnabled && !state.disarmingPending) {
+        if (state.imu.tippedOver) {
+            state.imu.recoveryUntilMs = 0;
+            state.imu.pushShiftX *= 0.85f;
+            state.imu.pushShiftY *= 0.85f;
+        } else {
+            // Heavy low-pass filter on pitch/roll during walking so footsteps NEVER fight the balance loop!
+            float lpfAlpha = isMovingGait ? 0.09f : 0.35f;
+            state.imu.walkPitchFilt += (state.imu.pitchDeg - state.imu.walkPitchFilt) * lpfAlpha;
+            state.imu.walkRollFilt  += (state.imu.rollDeg  - state.imu.walkRollFilt)  * lpfAlpha;
+
+            // Live Anti-Shake Oscillation Detector: spots rapid gyro sign-reversals & auto-softens gain!
+            bool pFlip = (state.imu.pitchRateDps * state.imu.prevPitchRate < -140.0f);
+            bool rFlip = (state.imu.rollRateDps  * state.imu.prevRollRate  < -140.0f);
+            state.imu.prevPitchRate = state.imu.pitchRateDps;
+            state.imu.prevRollRate  = state.imu.rollRateDps;
+            if (pFlip || rFlip) {
+                state.imu.oscScore = fminf(1.0f, state.imu.oscScore + 0.16f);
+            } else {
+                state.imu.oscScore = fmaxf(0.0f, state.imu.oscScore - 0.65f * dtSec);
+            }
+            float antiShakeScale = 1.0f - 0.65f * state.imu.oscScore;
+
+            float measPitch = isMovingGait ? state.imu.walkPitchFilt : state.imu.pitchDeg;
+            float measRoll  = isMovingGait ? state.imu.walkRollFilt  : state.imu.rollDeg;
+            float rawErrP   = measPitch - tgtPitchDeg;
+            float rawErrR   = measRoll  - tgtRollDeg;
+
+            // Wider deadband while walking (3.8 deg) ignores normal stride sway; tight (1.5 deg) in STAND
+            float deadband = isMovingGait ? 3.8f : 1.5f;
+            float errP = (fabsf(rawErrP) > deadband) ? (rawErrP > 0 ? rawErrP - deadband : rawErrP + deadband) : 0.0f;
+            float errR = (fabsf(rawErrR) > deadband) ? (rawErrR > 0 ? rawErrR - deadband : rawErrR + deadband) : 0.0f;
+
+            // Velocity-form Integral self-leveler (smooth slope hold while walking; crisp self-level in STAND)
+            float gaitScale = isMovingGait ? 0.22f : 1.0f;
+            float rateGain  = constrain(state.imu.balanceGain, 0.2f, 3.0f) * 1.65f * gaitScale * antiShakeScale;
+            float maxBal    = isMovingGait ? 10.0f : 18.0f;
+            state.imu.balPitchDeg = constrain(state.imu.balPitchDeg - errP * rateGain * dtSec, -maxBal, maxBal);
+            state.imu.balRollDeg  = constrain(state.imu.balRollDeg  - errR * rateGain * dtSec, -maxBal, maxBal);
+
+            // Filtered gyro damping: active smoothly in STAND, muted during WALK/TROT so foot impacts never jerk!
+            float kd = constrain(state.imu.balanceDamp, 0.0f, 0.30f) * (isMovingGait ? 0.0f : antiShakeScale);
+            float tgtDampP = -constrain(state.imu.pitchRateDps * kd, -4.0f, 4.0f);
+            float tgtDampR = -constrain(state.imu.rollRateDps  * kd, -4.0f, 4.0f);
+            state.imu.dampPitchFilt += (tgtDampP - state.imu.dampPitchFilt) * 0.25f;
+            state.imu.dampRollFilt  += (tgtDampR - state.imu.dampRollFilt)  * 0.25f;
+            dampPitchDeg = state.imu.dampPitchFilt;
+            dampRollDeg  = state.imu.dampRollFilt;
+
+            // Push Reaction ("Counter the Push" COG Brace + Hard-Shove Recovery Step — STAND only!)
+            if (state.imu.pushRecoveryEnabled && userMoveMag < 0.08f && !state.input.stepInPlace && state.imu.autoTuneStage == 0) {
+                float pRate = state.imu.pitchRateDps;
+                float rRate = state.imu.rollRateDps;
+                float threshDeg = constrain(state.imu.pushThreshDeg, 5.0f, 20.0f);
+                float rateThresh = threshDeg * 6.5f;
+
+                float targetBraceX = constrain(rawErrP * 0.85f + pRate * 0.06f, -15.0f, 15.0f);
+                float targetBraceY = constrain(rawErrR * 0.85f + rRate * 0.06f, -15.0f, 15.0f);
+                if (fabsf(rawErrP) < 3.5f && fabsf(pRate) < 22.0f) targetBraceX = 0.0f;
+                if (fabsf(rawErrR) < 3.5f && fabsf(rRate) < 22.0f) targetBraceY = 0.0f;
+                state.imu.pushShiftX += (targetBraceX - state.imu.pushShiftX) * 0.22f;
+                state.imu.pushShiftY += (targetBraceY - state.imu.pushShiftY) * 0.22f;
+
+                if (fabsf(pRate) > (rateThresh * 0.60f) || fabsf(rRate) > (rateThresh * 0.60f)) {
+                    state.imu.pushFlashUntilMs = nowMs + 1100;
+                }
+
+                bool hardPush = (fabsf(rawErrP) > threshDeg) || (fabsf(rawErrR) > threshDeg) ||
+                                (fabsf(pRate) > rateThresh)  || (fabsf(rRate) > rateThresh);
+                bool cooldownOk = (long)(nowMs - state.imu.lastRecoveryEndMs) > 450L;
+                if (hardPush && state.imu.recoveryUntilMs == 0 && cooldownOk) {
+                    float dirFwd = 0.0f;
+                    float dirStr = 0.0f;
+                    if (fabsf(rawErrP) > threshDeg * 0.65f || fabsf(pRate) > rateThresh * 0.75f) {
+                        dirFwd = (rawErrP + pRate * 0.12f < 0.0f) ? 0.55f : -0.55f;
+                    }
+                    if (fabsf(rawErrR) > threshDeg * 0.65f || fabsf(rRate) > rateThresh * 0.75f) {
+                        dirStr = (rawErrR + rRate * 0.12f > 0.0f) ? 0.65f : -0.65f;
+                    }
+                    if (fabsf(dirFwd) > 0.1f || fabsf(dirStr) > 0.1f) {
+                        state.imu.recFwd    = dirFwd;
+                        state.imu.recStrafe = dirStr;
+                        state.imu.recoveryUntilMs  = nowMs + 500;
+                        state.imu.pushFlashUntilMs = nowMs + 1400;
+                    }
+                }
+            } else {
+                state.imu.pushShiftX *= 0.85f;
+                state.imu.pushShiftY *= 0.85f;
+                if (userMoveMag >= 0.08f) state.imu.recoveryUntilMs = 0;
+            }
+        }
+    } else {
+        state.imu.balPitchDeg   *= 0.86f;
+        state.imu.balRollDeg    *= 0.86f;
+        state.imu.dampPitchFilt *= 0.80f;
+        state.imu.dampRollFilt  *= 0.80f;
+        state.imu.pushShiftX    *= 0.86f;
+        state.imu.pushShiftY    *= 0.86f;
+        state.imu.oscScore      *= 0.85f;
+        if (fabsf(state.imu.balPitchDeg) < 0.05f) state.imu.balPitchDeg = 0.0f;
+        if (fabsf(state.imu.balRollDeg)  < 0.05f) state.imu.balRollDeg  = 0.0f;
+        state.imu.recoveryUntilMs = 0;
+    }
+
+    if (state.imu.recoveryUntilMs != 0) {
+        if ((long)(state.imu.recoveryUntilMs - nowMs) > 0 && !state.imu.tippedOver && userMoveMag < 0.08f) {
+            recoveryStepping = true;
+            effFwd    = state.imu.recFwd;
+            effStrafe = state.imu.recStrafe;
+            effTurn   = 0.0f;
+        } else {
+            state.imu.recoveryUntilMs   = 0;
+            state.imu.lastRecoveryEndMs = nowMs;
+        }
+    }
+
+    float pitchRad = degToRad(constrain(tgtPitchDeg + state.imu.balPitchDeg + dampPitchDeg, -22.0f, 22.0f));
+    float rollRad  = degToRad(constrain(tgtRollDeg  + state.imu.balRollDeg  + dampRollDeg,  -22.0f, 22.0f));
 
     // Determine if a Locomotion Gait (WALK or TROT) is active
-    float moveMag = sqrtf(state.input.smoothFwd * state.input.smoothFwd +
-                          state.input.smoothTurn * state.input.smoothTurn +
-                          state.input.smoothStrafe * state.input.smoothStrafe);
+    float moveMag = sqrtf(effFwd * effFwd + effTurn * effTurn + effStrafe * effStrafe);
     if (moveMag > 1.0f) moveMag = 1.0f;
 
     bool gaitAllowed = (state.currentMode == MODE_TROT ||
                         state.currentMode == MODE_WALK ||
                         state.currentMode == MODE_STAND);
-    bool walkingActive = gaitAllowed && ((moveMag > 0.08f) || state.input.stepInPlace);
+    bool walkingActive = gaitAllowed && !state.imu.tippedOver &&
+                         ((moveMag > 0.08f) || state.input.stepInPlace || recoveryStepping);
     state.gaitCurrentlyWalking = walkingActive;
 
-    // Select TROT (2-beat diagonal) vs WALK (4-beat crawl)
-    RobotMode activeGait = (state.currentMode == MODE_WALK || state.currentMode == MODE_TROT)
-                               ? (RobotMode)state.currentMode
-                               : (RobotMode)state.lastActiveGait;
+    // Select TROT (2-beat diagonal) vs WALK (4-beat crawl); recovery steps always use nimble TROT!
+    RobotMode activeGait = recoveryStepping
+                               ? MODE_TROT
+                               : ((state.currentMode == MODE_WALK || state.currentMode == MODE_TROT)
+                                      ? (RobotMode)state.currentMode
+                                      : (RobotMode)state.lastActiveGait);
     bool isTrot = (activeGait == MODE_TROT);
     const float *phaseOffsets = isTrot ? TROT_PHASE_OFFSET : WALK_PHASE_OFFSET;
     float maxSwingDuty = isTrot ? constrain(state.gait.trotSwingDuty, 0.20f, 0.50f) : 0.25f;
@@ -155,8 +367,8 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         const float halfL = state.linkage.bodyLength * 0.5f;
         const float halfW = state.linkage.bodyWidth * 0.5f;
 
-        float fxW = frontSign * halfL + state.pose.initX - state.input.smoothShiftX;
-        float fyW = leftSign  * (halfW + state.pose.initY) - state.input.smoothShiftY;
+        float fxW = frontSign * halfL + state.pose.initX - (state.input.smoothShiftX + state.imu.pushShiftX);
+        float fyW = leftSign  * (halfW + state.pose.initY) - (state.input.smoothShiftY + state.imu.pushShiftY);
         float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ, -135.0f, -45.0f);
 
         // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad)
@@ -177,9 +389,9 @@ void GaitEngine::update(RobotState &state, float dtSec) {
 
         // Apply Walk / Trot Gait Trajectory (Car-Turn Radius + Lateral Strafe)
         if (walkingActive) {
-            float fwdCmd    = state.input.smoothFwd;
-            float turnCmd   = state.input.smoothTurn;
-            float strafeCmd = state.input.smoothStrafe;
+            float fwdCmd    = effFwd;
+            float turnCmd   = effTurn;
+            float strafeCmd = effStrafe;
 
             float sideStrideScale = 0.0f;
             if (fabsf(fwdCmd) > 0.12f) {

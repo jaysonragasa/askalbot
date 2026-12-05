@@ -169,6 +169,17 @@ void DiscoveryService::handleCommandPacket(const char *json, RobotState &state,
         return;
     }
 
+    if (strcmp(cmd, "imu") == 0) {
+        int val = 0;
+        if (extractIntField(json, "bal", val)) {
+            state.imu.balanceEnabled = (val != 0);
+        }
+        if (extractIntField(json, "push", val)) {
+            state.imu.pushRecoveryEnabled = (val != 0);
+        }
+        return;
+    }
+
     if (strcmp(cmd, "ctrl") == 0) {
         if (!state.armed || state.disarmingPending) {
             state.zeroMotionInputs();

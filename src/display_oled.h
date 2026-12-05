@@ -1,5 +1,6 @@
 #pragma once
 
+#include "imu_sensor.h"
 #include "robot_types.h"
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -11,7 +12,7 @@ public:
 
     bool begin(RobotState &state);
     void drawBootProgress(int step, int totalSteps, const char *statusLine);
-    void startTask(RobotState &state);
+    void startTask(RobotState &state, ImuSensor *imu = nullptr);
     void flushIfShared();
 
 private:
@@ -29,6 +30,7 @@ private:
     uint8_t addr_;
     Adafruit_SSD1306 display_;
     RobotState *state_ = nullptr;
+    ImuSensor  *imu_   = nullptr;
     TaskHandle_t taskHandle_ = nullptr;
     SemaphoreHandle_t bufferMutex_ = nullptr;
     volatile bool frameReady_ = false;

@@ -86,6 +86,26 @@ class RobotClient:
             "eyeSp": 16,     # 4..44 px
         }
 
+        # MPU6050 IMU Live Telemetry & Auto-Balance / Push Recovery Settings
+        self.imu = {
+            "ok": False,
+            "addr": 0x68,
+            "pitch": 0.0,
+            "roll": 0.0,
+            "pRate": 0.0,
+            "rRate": 0.0,
+            "bal": False,
+            "push": True,
+            "gain": 1.25,
+            "damp": 0.08,
+            "pThresh": 10.0,
+            "rot": 1,        # 0=X-Fwd, 1=X-Right (AskalBot default), 2=X-Back, 3=X-Left
+            "flip": False,   # False=Chip UP, True=Chip DOWN
+            "pushed": False,
+            "tipped": False,
+            "atStage": 0,    # 0=Idle, 1..3=Auto-Tuning, 4=Done
+        }
+
         # 4 legs x 3 joints calibration state
         default_pins = [[8, 9, 10], [0, 1, 2], [12, 13, 14], [4, 5, 6]]
         self.legs = []
@@ -122,8 +142,11 @@ class RobotClient:
         self._pending_pose = None
         self._pending_linkage = None
         self._pending_screen = None
+        self._pending_imu = None
         self._pending_calib = None
         self._pending_mode = None
+        self._last_imu_poll = 0.0
+        self._imu_poll_busy = False
         self._running = True
 
         # Dedicated UDP broadcast sender socket for <2ms fleet/swarm commands
@@ -766,6 +789,9 @@ class RobotClient:
                 for k in ("eyeW", "eyeH", "eyeR", "eyeSp"):
                     if k in scr:
                         self.screen[k] = int(scr[k])
+            imu_d = data.get("imu")
+            if isinstance(imu_d, dict):
+                self._merge_imu_dict_locked(imu_d)
             legs_data = data.get("legs", [])
             for l_idx in range(min(4, len(legs_data))):
                 for j_idx in range(min(3, len(legs_data[l_idx]))):
@@ -852,6 +878,20 @@ class RobotClient:
                                 self.mode = str(data["mode"]).upper()
                         if "hz" in data:
                             self.loop_hz = int(data["hz"])
+                        if "imuOk" in data:
+                            self.imu["ok"] = bool(data["imuOk"])
+                        if "imuP" in data:
+                            self.imu["pitch"] = float(data["imuP"])
+                        if "imuR" in data:
+                            self.imu["roll"] = float(data["imuR"])
+                        if "imuBal" in data:
+                            self.imu["bal"] = bool(data["imuBal"])
+                        if "imuPush" in data:
+                            self.imu["push"] = bool(data["imuPush"])
+                        if "imuPushed" in data:
+                            self.imu["pushed"] = bool(data["imuPushed"])
+                        if "imuTip" in data:
+                            self.imu["tipped"] = bool(data["imuTip"])
                     return True
         except Exception:
             with self.lock:
@@ -943,6 +983,104 @@ class RobotClient:
                     iv = min(int(hi), iv)
                 self.screen[key] = iv
         self.queue_screen_update(save=save)
+
+    def _merge_imu_dict_locked(self, imu_d):
+        if "ok" in imu_d:
+            self.imu["ok"] = bool(imu_d["ok"])
+        if "connected" in imu_d:
+            self.imu["ok"] = bool(imu_d["connected"])
+        if "addr" in imu_d:
+            self.imu["addr"] = int(imu_d["addr"])
+        for k in ("pitch", "roll", "pRate", "rRate", "gain", "damp", "pThresh"):
+            if k in imu_d:
+                self.imu[k] = float(imu_d[k])
+        for k in ("bal", "push", "flip", "pushed", "tipped"):
+            if k in imu_d:
+                self.imu[k] = bool(imu_d[k])
+        if "rot" in imu_d:
+            self.imu["rot"] = int(imu_d["rot"])
+        if "atStage" in imu_d:
+            self.imu["atStage"] = int(imu_d["atStage"])
+
+    def poll_imu_live_async(self, min_interval=0.14):
+        """Lightweight ~7 Hz live IMU telemetry fetch while viewing 7. CONF -> IMU."""
+        now = time.time()
+        with self.lock:
+            ip = self.robot_ip
+            if not ip or self._imu_poll_busy or (now - self._last_imu_poll) < min_interval:
+                return
+            self._imu_poll_busy = True
+            self._last_imu_poll = now
+
+        def _fetch():
+            try:
+                url = f"http://{ip}/api/imu?{urllib.parse.urlencode({'ctrl': self.controller_id})}"
+                req = urllib.request.Request(url, method="GET")
+                with urllib.request.urlopen(req, timeout=0.35) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                        with self.lock:
+                            self._merge_imu_dict_locked(data)
+            except Exception:
+                pass
+            finally:
+                with self.lock:
+                    self._imu_poll_busy = False
+
+        threading.Thread(target=_fetch, daemon=True).start()
+
+    def queue_imu_update(self, save=False, calib=False, autotune=False):
+        with self.lock:
+            im = dict(self.imu)
+            self._pending_imu = {
+                "bal": 1 if im["bal"] else 0,
+                "push": 1 if im["push"] else 0,
+                "gain": round(float(im["gain"]), 2),
+                "damp": round(float(im["damp"]), 2),
+                "pThresh": round(float(im["pThresh"]), 1),
+                "rot": int(im["rot"]),
+                "flip": 1 if im["flip"] else 0,
+                "calib": 1 if calib else 0,
+                "autotune": 1 if autotune else 0,
+                "save": 1 if save else 0,
+            }
+
+    def set_imu_param(self, key, value, lo=None, hi=None, save=False):
+        with self.lock:
+            if key in ("bal", "push", "flip"):
+                self.imu[key] = bool(value)
+            elif key == "rot":
+                self.imu["rot"] = int(value) & 3
+            else:
+                fv = float(value)
+                if lo is not None:
+                    fv = max(float(lo), fv)
+                if hi is not None:
+                    fv = min(float(hi), fv)
+                self.imu[key] = round(fv, 2)
+        self.queue_imu_update(save=save)
+
+    def toggle_balance_fast(self):
+        """Instant <2ms UDP + HTTP Auto-Balance toggle for [A] button on 1. MAIN."""
+        with self.lock:
+            new_bal = not bool(self.imu.get("bal", False))
+            self.imu["bal"] = new_bal
+            push_en = bool(self.imu.get("push", True))
+        target, ips, count, _ = self._active_target_and_ips()
+        if count > 0 and target:
+            self._send_udp_cmd(
+                {
+                    "app": "askalbot_cmd",
+                    "ctrl": self.controller_id,
+                    "target": target,
+                    "cmd": "imu",
+                    "bal": 1 if new_bal else 0,
+                    "push": 1 if push_en else 0,
+                },
+                unicast_ips=ips,
+            )
+        self.queue_imu_update(save=False)
+        return new_bal
 
     def queue_calib_update(self, leg_idx, joint_idx, raw_mode=False):
         with self.lock:
@@ -1230,6 +1368,8 @@ class RobotClient:
                 self._pending_linkage = None
                 p_screen = self._pending_screen
                 self._pending_screen = None
+                p_imu = self._pending_imu
+                self._pending_imu = None
                 p_calib = self._pending_calib
                 self._pending_calib = None
                 ctrl_tuple = (
@@ -1292,6 +1432,11 @@ class RobotClient:
             if p_screen is not None:
                 for rip in ips:
                     self._post("/api/screen", p_screen, target_ip=rip)
+                did_io = True
+
+            if p_imu is not None:
+                for rip in ips:
+                    self._post("/api/imu", p_imu, target_ip=rip)
                 did_io = True
 
             if p_calib is not None:

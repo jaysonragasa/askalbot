@@ -58,6 +58,64 @@ struct ScreenConfig {
     volatile int  eyeSpacing = 16;               // 4..44 px (gap between left & right eyes)
 };
 
+// MPU6050 IMU Attitude, Auto-Balance & Push Recovery State
+// mountRot: 0=X-Fwd, 1=X-Right (AskalBot default), 2=X-Back, 3=X-Left
+struct ImuState {
+    // Live filtered telemetry (written by Core 0 Wire1 task, read by Core 1)
+    volatile bool    connected        = false;
+    volatile uint8_t i2cAddr          = 0x68;
+    volatile float   pitchDeg         = 0.0f;  // Nose UP = +deg (trimmed)
+    volatile float   rollDeg          = 0.0f;  // Right shoulder DOWN = +deg (trimmed)
+    volatile float   rawPitchDeg      = 0.0f;
+    volatile float   rawRollDeg       = 0.0f;
+    volatile float   pitchRateDps     = 0.0f;  // Nose-up angular rate (deg/s)
+    volatile float   rollRateDps      = 0.0f;  // Right-down angular rate (deg/s)
+    volatile float   accelX           = 0.0f;  // Robot Forward accel (m/s^2)
+    volatile float   accelY           = 0.0f;  // Robot Left accel (m/s^2)
+    volatile float   accelZ           = 9.81f; // Robot Up accel (m/s^2)
+    volatile bool    tippedOver       = false; // True when |pitch|>60 or |roll|>60 deg
+    volatile unsigned long pushFlashUntilMs = 0;
+
+    // Persisted configuration (NVS Flash)
+    volatile bool  balanceEnabled      = false; // Safe OFF until enabled/saved
+    volatile bool  pushRecoveryEnabled = true;  // Counter-push brace + recovery step
+    volatile float balanceGain         = 0.80f; // Self-leveling integrator rate (0.2..3.0)
+    volatile float balanceDamp         = 0.03f; // Gyro damping Kd (0.0..0.30)
+    volatile float pushThreshDeg       = 11.0f; // Tilt threshold for recovery step (5..20 deg)
+    volatile int   mountRot            = 1;     // Default: X points RIGHT, Chip UP
+    volatile bool  mountFlip           = false; // false=Chip UP, true=Chip DOWN
+    volatile float pitchOffsetDeg      = 0.0f;  // 1-click flat level trim
+    volatile float rollOffsetDeg       = 0.0f;
+
+    // Runtime closed-loop state (owned by Core 1 GaitEngine)
+    float balPitchDeg    = 0.0f;
+    float balRollDeg     = 0.0f;
+    float walkPitchFilt  = 0.0f; // Heavy low-pass IMU pitch during walking (rejects footsteps!)
+    float walkRollFilt   = 0.0f;
+    float dampPitchFilt  = 0.0f; // Filtered derivative damping (zero servo buzz)
+    float dampRollFilt   = 0.0f;
+    float oscScore       = 0.0f; // Live anti-shake oscillation detector (0..1)
+    float prevPitchRate  = 0.0f;
+    float prevRollRate   = 0.0f;
+    float pushShiftX     = 0.0f;
+    float pushShiftY     = 0.0f;
+    float recFwd         = 0.0f;
+    float recStrafe      = 0.0f;
+    unsigned long recoveryUntilMs     = 0;
+    unsigned long lastRecoveryEndMs   = 0;
+    volatile bool calibRequested      = false;
+
+    // Automatic closed-loop Gain/Damp step-response Auto-Tuner
+    volatile int  autoTuneStage       = 0; // 0=Idle, 1=Baseline, 2=Step+6deg, 3=Return0deg, 4=Done
+    unsigned long autoTuneStartMs     = 0;
+    float         atPeakPitch         = 0.0f;
+    float         atRiseTimeSec       = 0.5f;
+    bool          atReachedTarget     = false;
+    int           atOscCount          = 0;
+    float         atPrevErr           = 0.0f;
+    volatile bool autoTuneSavePending = false;
+};
+
 // Chassis Dimensions (mm)
 constexpr float BODY_LENGTH = 243.0f; // Front-to-rear hip distance
 constexpr float BODY_WIDTH  = 133.2f; // Left-to-right hip distance
@@ -261,6 +319,7 @@ struct RobotState {
     PoseConfig     pose;
     GaitConfig     gait;
     ScreenConfig   screen;
+    ImuState       imu;
     ControlInput   input;
     RobotTelemetry telemetry;
 

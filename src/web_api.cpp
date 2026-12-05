@@ -1,5 +1,6 @@
 #include "web_api.h"
 #include "index_html.h"
+#include <Wire.h>
 
 WebApi::WebApi(RobotState &state, ServoDriver &servos, ConfigStorage &storage, uint16_t port)
     : state_(state), servos_(servos), storage_(storage), server_(port) {}
@@ -25,6 +26,9 @@ void WebApi::begin() {
     server_.on("/api/pose", HTTP_POST, [this]() { handlePose(); });
     server_.on("/api/linkage", HTTP_POST, [this]() { handleLinkage(); });
     server_.on("/api/screen", HTTP_POST, [this]() { handleScreen(); });
+    server_.on("/api/imu", HTTP_GET, [this]() { handleImu(); });
+    server_.on("/api/imu", HTTP_POST, [this]() { handleImu(); });
+    server_.on("/api/i2c", HTTP_GET, [this]() { handleI2cScan(); });
     server_.on("/api/calib", HTTP_POST, [this]() { handleCalib(); });
     server_.on("/api/calib/save", HTTP_POST, [this]() { handleCalibSave(); });
     server_.on("/api/calib/reset", HTTP_POST, [this]() { handleCalibReset(); });
@@ -113,6 +117,20 @@ void WebApi::handleGetConfig() {
     json += "\"eyeH\":" + String((int)state_.screen.eyeHeight) + ",";
     json += "\"eyeR\":" + String((int)state_.screen.eyeRadius) + ",";
     json += "\"eyeSp\":" + String((int)state_.screen.eyeSpacing) + "},";
+    json += "\"imu\":{";
+    json += "\"ok\":" + String(state_.imu.connected ? "true" : "false") + ",";
+    json += "\"pitch\":" + String((float)state_.imu.pitchDeg, 1) + ",";
+    json += "\"roll\":" + String((float)state_.imu.rollDeg, 1) + ",";
+    json += "\"pRate\":" + String((float)state_.imu.pitchRateDps, 1) + ",";
+    json += "\"rRate\":" + String((float)state_.imu.rollRateDps, 1) + ",";
+    json += "\"bal\":" + String(state_.imu.balanceEnabled ? "true" : "false") + ",";
+    json += "\"push\":" + String(state_.imu.pushRecoveryEnabled ? "true" : "false") + ",";
+    json += "\"gain\":" + String((float)state_.imu.balanceGain, 2) + ",";
+    json += "\"damp\":" + String((float)state_.imu.balanceDamp, 2) + ",";
+    json += "\"pThresh\":" + String((float)state_.imu.pushThreshDeg, 1) + ",";
+    json += "\"rot\":" + String((int)state_.imu.mountRot) + ",";
+    json += "\"flip\":" + String(state_.imu.mountFlip ? "true" : "false") + ",";
+    json += "\"tipped\":" + String(state_.imu.tippedOver ? "true" : "false") + "},";
     json += "\"legs\":[";
     for (int i = 0; i < NUM_LEGS; i++) {
         if (i > 0) json += ",";
@@ -137,12 +155,21 @@ void WebApi::handlePing() {
     if (isAuthorizedController()) {
         state_.touchHeartbeat();
     }
+    unsigned long nowMs = millis();
+    bool pushed = (state_.imu.pushFlashUntilMs != 0 && (long)(state_.imu.pushFlashUntilMs - nowMs) > 0);
     String json = "{\"ok\":true,\"id\":\"" + String(state_.binding.robotId) +
                   "\",\"mode\":\"" + String(modeToString(state_.currentMode)) +
                   "\",\"armed\":" + String(state_.armed ? "true" : "false") +
                   ",\"disarming\":" + String(state_.disarmingPending ? "true" : "false") +
                   ",\"boundTo\":\"" + state_.binding.boundControllerId +
-                  "\",\"hz\":" + String(state_.telemetry.loopHz, 0) + "}";
+                  "\",\"hz\":" + String(state_.telemetry.loopHz, 0) +
+                  ",\"imuOk\":" + String(state_.imu.connected ? "true" : "false") +
+                  ",\"imuP\":" + String((float)state_.imu.pitchDeg, 1) +
+                  ",\"imuR\":" + String((float)state_.imu.rollDeg, 1) +
+                  ",\"imuBal\":" + String(state_.imu.balanceEnabled ? "true" : "false") +
+                  ",\"imuPush\":" + String(state_.imu.pushRecoveryEnabled ? "true" : "false") +
+                  ",\"imuPushed\":" + String(pushed ? "true" : "false") +
+                  ",\"imuTip\":" + String(state_.imu.tippedOver ? "true" : "false") + "}";
     server_.send(200, "application/json", json);
 }
 
@@ -425,6 +452,95 @@ void WebApi::handleScreen() {
         storage_.markPoseDirty(millis());
     }
     server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+void WebApi::handleImu() {
+    if (server_.method() == HTTP_POST) {
+        if (!isAuthorizedController()) {
+            sendUnauthorized();
+            return;
+        }
+        state_.touchHeartbeat();
+
+        bool changed = false;
+        if (server_.hasArg("bal"))     { state_.imu.balanceEnabled      = (server_.arg("bal").toInt() != 0); changed = true; }
+        if (server_.hasArg("push"))    { state_.imu.pushRecoveryEnabled = (server_.arg("push").toInt() != 0); changed = true; }
+        if (server_.hasArg("gain"))    { state_.imu.balanceGain         = constrain(server_.arg("gain").toFloat(), 0.2f, 3.0f); changed = true; }
+        if (server_.hasArg("damp"))    { state_.imu.balanceDamp         = constrain(server_.arg("damp").toFloat(), 0.0f, 0.30f); changed = true; }
+        if (server_.hasArg("pThresh")) { state_.imu.pushThreshDeg       = constrain(server_.arg("pThresh").toFloat(), 5.0f, 20.0f); changed = true; }
+        if (server_.hasArg("rot"))     { state_.imu.mountRot            = constrain(server_.arg("rot").toInt(), 0, 3); changed = true; }
+        if (server_.hasArg("flip"))    { state_.imu.mountFlip           = (server_.arg("flip").toInt() != 0); changed = true; }
+        if (server_.hasArg("calib") && server_.arg("calib").toInt() != 0) {
+            state_.imu.pitchOffsetDeg = state_.imu.rawPitchDeg;
+            state_.imu.rollOffsetDeg  = state_.imu.rawRollDeg;
+            state_.imu.balPitchDeg    = 0.0f;
+            state_.imu.balRollDeg     = 0.0f;
+            state_.imu.calibRequested = true;
+            changed = true;
+        }
+        if (server_.hasArg("autotune") && server_.arg("autotune").toInt() != 0) {
+            if (state_.imu.connected && state_.armed && state_.currentMode == MODE_STAND) {
+                state_.imu.balanceEnabled  = true;
+                state_.imu.balPitchDeg     = 0.0f;
+                state_.imu.balRollDeg      = 0.0f;
+                state_.imu.autoTuneStartMs = millis();
+                state_.imu.autoTuneStage   = 1;
+            }
+        }
+
+        if (server_.hasArg("save") && server_.arg("save").toInt() == 1) {
+            storage_.savePose(state_);
+        } else if (changed) {
+            storage_.markPoseDirty(millis());
+        }
+    }
+
+    unsigned long nowMs = millis();
+    bool pushed = (state_.imu.pushFlashUntilMs != 0 && (long)(state_.imu.pushFlashUntilMs - nowMs) > 0);
+    String json = "{\"ok\":true,\"connected\":" + String(state_.imu.connected ? "true" : "false") +
+                  ",\"addr\":" + String((int)state_.imu.i2cAddr) +
+                  ",\"pitch\":" + String((float)state_.imu.pitchDeg, 1) +
+                  ",\"roll\":" + String((float)state_.imu.rollDeg, 1) +
+                  ",\"pRate\":" + String((float)state_.imu.pitchRateDps, 1) +
+                  ",\"rRate\":" + String((float)state_.imu.rollRateDps, 1) +
+                  ",\"bal\":" + String(state_.imu.balanceEnabled ? "true" : "false") +
+                  ",\"push\":" + String(state_.imu.pushRecoveryEnabled ? "true" : "false") +
+                  ",\"gain\":" + String((float)state_.imu.balanceGain, 2) +
+                  ",\"damp\":" + String((float)state_.imu.balanceDamp, 2) +
+                  ",\"pThresh\":" + String((float)state_.imu.pushThreshDeg, 1) +
+                  ",\"rot\":" + String((int)state_.imu.mountRot) +
+                  ",\"flip\":" + String(state_.imu.mountFlip ? "true" : "false") +
+                  ",\"pushed\":" + String(pushed ? "true" : "false") +
+                  ",\"tipped\":" + String(state_.imu.tippedOver ? "true" : "false") +
+                  ",\"atStage\":" + String((int)state_.imu.autoTuneStage) + "}";
+    server_.send(200, "application/json", json);
+}
+
+void WebApi::handleI2cScan() {
+    auto scanBus = [](TwoWire &bus) -> String {
+        String arr = "[";
+        bool first = true;
+        for (uint8_t a = 0x08; a <= 0x77; a++) {
+            bus.beginTransmission(a);
+            if (bus.endTransmission() == 0) {
+                if (!first) arr += ",";
+                first = false;
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\"0x%02X\"", a);
+                arr += buf;
+            }
+        }
+        arr += "]";
+        return arr;
+    };
+
+    // Pause Core 0 Wire1 traffic briefly via OTA flag? Just scan Wire safely, and Wire1 quick scan
+    String w0 = scanBus(Wire);
+    String w1 = SHARED_I2C_BUS ? "[]" : scanBus(Wire1);
+    String json = "{\"wire\":" + w0 + ",\"wire1\":" + w1 +
+                  ",\"imuConnected\":" + String(state_.imu.connected ? "true" : "false") +
+                  ",\"imuAddr\":" + String((int)state_.imu.i2cAddr) + "}";
+    server_.send(200, "application/json", json);
 }
 
 void WebApi::handleCalib() {

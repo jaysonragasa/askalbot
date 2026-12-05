@@ -44,6 +44,17 @@ void ConfigStorage::load(RobotState &state) {
     state.screen.eyeRadius  = prefs_.getInt("eye_r",     state.screen.eyeRadius);
     state.screen.eyeSpacing = prefs_.getInt("eye_sp",    state.screen.eyeSpacing);
 
+    // MPU6050 IMU Auto-Balance & Push Recovery settings
+    state.imu.balanceEnabled      = prefs_.getBool("imu_bal",   state.imu.balanceEnabled);
+    state.imu.pushRecoveryEnabled = prefs_.getBool("imu_push",  state.imu.pushRecoveryEnabled);
+    state.imu.balanceGain         = prefs_.getFloat("imu_gain", state.imu.balanceGain);
+    state.imu.balanceDamp         = prefs_.getFloat("imu_damp", state.imu.balanceDamp);
+    state.imu.pushThreshDeg       = prefs_.getFloat("imu_pth",  state.imu.pushThreshDeg);
+    state.imu.mountRot            = prefs_.getInt("imu_rot",    state.imu.mountRot);
+    state.imu.mountFlip           = prefs_.getBool("imu_flip",  state.imu.mountFlip);
+    state.imu.pitchOffsetDeg      = prefs_.getFloat("imu_poff", state.imu.pitchOffsetDeg);
+    state.imu.rollOffsetDeg       = prefs_.getFloat("imu_roff", state.imu.rollOffsetDeg);
+
     // 12-Servo Calibration
     for (int i = 0; i < NUM_LEGS; i++) {
         for (int j = 0; j < NUM_JOINTS; j++) {
@@ -93,6 +104,15 @@ void ConfigStorage::savePose(const RobotState &state) {
     prefs_.putInt("eye_h",       state.screen.eyeHeight);
     prefs_.putInt("eye_r",       state.screen.eyeRadius);
     prefs_.putInt("eye_sp",      state.screen.eyeSpacing);
+    prefs_.putBool("imu_bal",    state.imu.balanceEnabled);
+    prefs_.putBool("imu_push",   state.imu.pushRecoveryEnabled);
+    prefs_.putFloat("imu_gain",  state.imu.balanceGain);
+    prefs_.putFloat("imu_damp",  state.imu.balanceDamp);
+    prefs_.putFloat("imu_pth",   state.imu.pushThreshDeg);
+    prefs_.putInt("imu_rot",     state.imu.mountRot);
+    prefs_.putBool("imu_flip",   state.imu.mountFlip);
+    prefs_.putFloat("imu_poff",  state.imu.pitchOffsetDeg);
+    prefs_.putFloat("imu_roff",  state.imu.rollOffsetDeg);
     prefs_.end();
     poseDirty_ = false;
 }
