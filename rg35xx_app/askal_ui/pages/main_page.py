@@ -134,10 +134,10 @@ class MainPage(BasePage):
             self.csc_last_tick = -1
             self.csc_triggered = False
 
-        # 2. Shoulder Mode Buttons: L1=TROT, L2=WALK, R2=STAND, R1=SLEEP
+        # 2. Shoulder Mode Buttons: L1=TROT, L2=CREEP (4-Beat COG Shift), R2=STAND, R1=SLEEP
         for btn_name, mode_name, desc in (
             ("L1", "TROT", "TROT (2-Beat Diagonal)"),
-            ("L2", "WALK", "WALK (4-Beat Crawl)"),
+            ("L2", "WALK", "CREEP (4-Beat COG Shift)"),
             ("R2", "STAND", "STAND Pose"),
             ("R1", "SLEEP", "SLEEP Pose"),
         ):
@@ -244,7 +244,7 @@ class MainPage(BasePage):
             14, sy, 136, 32, "L1: TROT", active=(cur_armed and cur_mode == "TROT"), active_bg=(0, 229, 255)
         )
         gfx.draw_interactive_button(
-            158, sy, 136, 32, "L2: WALK", active=(cur_armed and cur_mode == "WALK"), active_bg=(41, 182, 246)
+            158, sy, 136, 32, "L2: CREEP", active=(cur_armed and cur_mode == "WALK"), active_bg=(41, 182, 246)
         )
         gfx.draw_interactive_button(
             346, sy, 136, 32, "R2: STAND", active=(cur_armed and cur_mode == "STAND"), active_bg=(0, 230, 118)

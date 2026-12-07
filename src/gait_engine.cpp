@@ -2,9 +2,10 @@
 #include "kinematics.h"
 
 namespace {
-// 4-Beat Walk Gait Phase Offsets (FL=0, FR=1, RL=2, RR=3)
-// Order: FL (0.00) -> RR (0.25) -> FR (0.50) -> RL (0.75) keeps 3 legs supporting at all times
-constexpr float WALK_PHASE_OFFSET[NUM_LEGS] = {0.00f, 0.50f, 0.75f, 0.25f};
+// Even 4-Beat Diagonal-Wave CREEP Gait (FL=0, FR=1, RL=2, RR=3)
+// Exact quarter-cycle 1-2-3-4 spacing: FR (0.00) -> RL (0.25) -> FL (0.50) -> RR (0.75)
+// Every leg gets its own unmistakable beat at all speeds (never collapses into 2-beat TROT even at low AirT!)
+constexpr float WALK_PHASE_OFFSET[NUM_LEGS] = {0.50f, 0.00f, 0.75f, 0.25f};
 
 // 2-Beat Diagonal Trot Gait Phase Offsets (FL=0, FR=1, RL=2, RR=3)
 // Diagonal Pair A: FL + RR (0.00) | Diagonal Pair B: FR + RL (0.50)
@@ -268,8 +269,20 @@ void GaitEngine::update(RobotState &state, float dtSec) {
                 state.imu.shockRollFilt  *= 0.82f;
             }
 
-            // Push Reaction ("Counter the Push" COG Brace + Flat-Slide Counter-Step — STAND only!)
-            if (state.imu.pushRecoveryEnabled && userMoveMag < 0.08f && !state.input.stepInPlace && state.imu.autoTuneStage == 0) {
+            // Track ANY user stick activity (Left throttle/turn/strafe, Right pitch/roll, Height shift, March)
+            // and require 850ms of quiet settling after release so stopping or releasing sticks NEVER false-triggers Push React!
+            bool userAttitudeActive = (fabsf(state.input.joyPitch) > 0.05f) || (fabsf(state.input.joyRoll) > 0.05f) ||
+                                      (fabsf(state.input.smoothPitch) > 0.05f) || (fabsf(state.input.smoothRoll) > 0.05f);
+            bool userHeightMoving   = (fabsf(state.input.smoothShiftZ - state.imu.prevSmoothShiftZ) > 0.15f);
+            state.imu.prevSmoothShiftZ = state.input.smoothShiftZ;
+            bool userAnyInput = (userMoveMag > 0.05f) || state.input.stepInPlace || userAttitudeActive || userHeightMoving;
+            if (userAnyInput) {
+                state.imu.lastUserInputMs = nowMs;
+            }
+            bool settledAfterInput = !userAnyInput && ((long)(nowMs - state.imu.lastUserInputMs) > 850L);
+
+            // Push Reaction ("Counter the Push" COG Brace + Flat-Slide Counter-Step — settled STAND only!)
+            if (state.imu.pushRecoveryEnabled && settledAfterInput && state.imu.autoTuneStage == 0) {
                 float pRate = state.imu.pitchRateDps;
                 float rRate = state.imu.rollRateDps;
                 float linX  = state.imu.linAccX; // +m/s^2 = slid FORWARD
@@ -411,16 +424,17 @@ void GaitEngine::update(RobotState &state, float dtSec) {
                                       : (RobotMode)state.lastActiveGait);
     bool isTrot = (activeGait == MODE_TROT);
     const float *phaseOffsets = isTrot ? TROT_PHASE_OFFSET : WALK_PHASE_OFFSET;
-    float maxSwingDuty = isTrot ? constrain(state.gait.trotSwingDuty, 0.20f, 0.50f) : 0.25f;
+    // In CREEP, cap swingDuty at 0.34 (with even 0.25 spacing, gives up to ~26% diagonal wave overlap at higher AirT!)
+    float maxSwingDuty = isTrot ? constrain(state.gait.trotSwingDuty, 0.20f, 0.50f) : 0.34f;
     float swingDuty = maxSwingDuty;
 
-    // Advance Gait Phase with Throttle-Independent Constant Air Time (swingTimeMs)
+    // Advance Gait Phase with Throttle-Independent Constant Air Time (swingTimeMs — respected by BOTH TROT & CREEP!)
     if (walkingActive) {
         float speedFactor = constrain(state.gait.servoSpeedDegPerSec / 300.0f, 0.25f, 2.5f);
         float cmdFactor = (moveMag < 0.08f && state.input.stepInPlace)
                               ? 0.65f
                               : constrain(moveMag, 0.25f, 1.0f);
-        float baseCycleHz = isTrot ? 1.30f : 0.85f;
+        float baseCycleHz = isTrot ? 1.30f : 0.95f;
         float terrainCadence = (state.imu.connected && state.imu.balanceEnabled)
                                    ? (1.0f - 0.18f * state.imu.roughScore)
                                    : 1.0f;
@@ -437,6 +451,26 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         state.gaitPhase = 0.0f;
     }
 
+    // 3c. Subtle Dynamic COG Balance Sway for Overlapping Diagonal-Wave CREEP
+    // FR (0..0.30) -> RL (0.21..0.51) -> FL (0.50..0.80) -> RR (0.71..1.01)
+    // Gentle counter-sway keeps each 3-foot triangle planted without bulky side-to-side waddling!
+    float tgtCreepX = 0.0f;
+    float tgtCreepY = 0.0f;
+    if (walkingActive && !isTrot) {
+        float ampY = constrain(state.linkage.bodyWidth  * 0.055f, 4.0f, 9.0f);
+        float ampX = constrain(state.linkage.bodyLength * 0.030f, 3.0f, 7.0f);
+        float twoPi  = 2.0f * (float)M_PI * state.gaitPhase;
+        float fourPi = 4.0f * (float)M_PI * state.gaitPhase;
+        // Subtle weight shift away from the active front leg (FR at 0.15 -> sway LEFT +Y; FL at 0.65 -> sway RIGHT -Y)
+        tgtCreepY =  ampY * sinf(twoPi + 0.55f);
+        // Subtle fore-aft shift (front lifting at 0.15/0.65 -> slightly BACK -X; rear lifting at 0.36/0.86 -> FWD +X)
+        tgtCreepX = -ampX * sinf(fourPi + 0.45f);
+    }
+    state.imu.creepShiftX += (tgtCreepX - state.imu.creepShiftX) * 0.22f;
+    state.imu.creepShiftY += (tgtCreepY - state.imu.creepShiftY) * 0.22f;
+    if (fabsf(state.imu.creepShiftX) < 0.05f && tgtCreepX == 0.0f) state.imu.creepShiftX = 0.0f;
+    if (fabsf(state.imu.creepShiftY) < 0.05f && tgtCreepY == 0.0f) state.imu.creepShiftY = 0.0f;
+
     // 4. Calculate target (X, Y, Z) and IK for each of the 4 legs
     for (int i = 0; i < NUM_LEGS; i++) {
         bool isFront = (i == 0 || i == 1);
@@ -451,8 +485,8 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         const float halfL = state.linkage.bodyLength * 0.5f;
         const float halfW = state.linkage.bodyWidth * 0.5f;
 
-        float fxW = frontSign * halfL + state.pose.initX - (state.input.smoothShiftX + state.imu.pushShiftX);
-        float fyW = leftSign  * (halfW + state.pose.initY) - (state.input.smoothShiftY + state.imu.pushShiftY);
+        float fxW = frontSign * halfL + state.pose.initX - (state.input.smoothShiftX + state.imu.pushShiftX + state.imu.creepShiftX);
+        float fyW = leftSign  * (halfW + state.pose.initY) - (state.input.smoothShiftY + state.imu.pushShiftY + state.imu.creepShiftY);
         float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ + state.imu.pushShiftZ, -135.0f, -45.0f);
 
         // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad)

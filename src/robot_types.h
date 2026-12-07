@@ -106,6 +106,8 @@ struct ImuState {
     float pushShiftX     = 0.0f;
     float pushShiftY     = 0.0f;
     float pushShiftZ     = 0.0f; // Athletic crouch drop (+mm lowers torso for grip during slides!)
+    float creepShiftX    = 0.0f; // Smooth static-stability fore-aft COG sway during CREEP gait
+    float creepShiftY    = 0.0f; // Smooth static-stability lateral COG sway during CREEP gait
     float slideHoldX     = 0.0f;
     float slideHoldY     = 0.0f;
     unsigned long slideBraceUntilMs   = 0;
@@ -113,6 +115,8 @@ struct ImuState {
     float recStrafe      = 0.0f;
     unsigned long recoveryUntilMs     = 0;
     unsigned long lastRecoveryEndMs   = 0;
+    unsigned long lastUserInputMs     = 0; // Suppresses push/slide triggers during & 850ms after stick input!
+    float         prevSmoothShiftZ    = 0.0f;
     volatile bool calibRequested      = false;
 
     // Automatic closed-loop Gain/Damp step-response Auto-Tuner
