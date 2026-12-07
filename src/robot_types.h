@@ -264,6 +264,11 @@ struct GaitConfig {
     float inputEase           = 0.45f;  // Joystick & tilt smoothing (0.0..1.0)
     float walkStepHeight      = 20.0f;  // mm foot lift height
     float walkStrideLength    = 28.0f;  // mm full stride travel
+
+    // CREEP Gait Phase Composer (Overlap % or Manual Per-Leg Start Phases [0..1) for FL, FR, RL, RR)
+    float creepOverlapPct       = 25.0f; // 0=Crawl (1-2-3-4), 25=Bittle Creep, 100=Trot
+    bool  creepCustomPhases     = false; // false=auto from creepOverlapPct, true=use creepPhase[0..3]
+    float creepPhase[NUM_LEGS]  = {0.50f, 0.00f, 0.19f, 0.69f}; // Start phase for FL, FR, RL, RR
 };
 
 struct ControlInput {

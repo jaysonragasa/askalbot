@@ -98,6 +98,8 @@ def draw_side_dog_animation(
     animate_trot=True,
     title_align="center_both",
     title_x=None,
+    leg_starts=None,
+    leg_colors=None,
 ):
     """Draw a live animated side-view 4-bar AskalBot dog inside (vx, vy, vw, vh).
 
@@ -178,7 +180,10 @@ def draw_side_dog_animation(
     def draw_leg(leg_idx, hip_x_mm, is_near):
         nonlocal all_ok
         if animate_trot:
-            leg_phase = (gait_phase + TROT_OFFSETS[leg_idx]) % 1.0
+            if leg_starts is not None:
+                leg_phase = (gait_phase - leg_starts[leg_idx] + 1.0) % 1.0
+            else:
+                leg_phase = (gait_phase + TROT_OFFSETS[leg_idx]) % 1.0
             gx, gz, in_swing = _eval_leg_gait_offset(leg_phase, swing_duty, stride_l, step_h, swing_curve)
         else:
             gx, gz, in_swing = 0.0, 0.0, False
@@ -201,16 +206,24 @@ def draw_side_dog_animation(
         p_c = to_px(hip_x_mm - cx_p, hip_z_mm + cy_p + z_off)
         p_h = to_px(hip_x_mm - hx, hip_z_mm + hy + z_off)
 
+        custom_col = leg_colors.get(leg_idx) if leg_colors else None
+
         if not is_near:
-            # Far-side background leg (muted slate/blue)
-            f_col = (54, 72, 104) if not (highlight_swing and in_swing) else (112, 68, 98)
+            if custom_col is not None:
+                f_col = custom_col if in_swing else (custom_col[0] // 2, custom_col[1] // 2, custom_col[2] // 2)
+            else:
+                f_col = (54, 72, 104) if not (highlight_swing and in_swing) else (112, 68, 98)
             gfx.draw_thick_line(p_s1[0], p_s1[1], p_k[0], p_k[1], 3, f_col[0], f_col[1], f_col[2])
             gfx.draw_thick_line(p_k[0], p_k[1], p_f[0], p_f[1], 3, f_col[0], f_col[1], f_col[2])
-            gfx.fill_circle(p_f[0], p_f[1], 3, f_col[0] + 25, f_col[1] + 25, f_col[2] + 25)
+            gfx.fill_circle(p_f[0], p_f[1], 3, min(255, f_col[0] + 30), min(255, f_col[1] + 30), min(255, f_col[2] + 30))
             return
 
         # Near-side foreground leg with FULL 4-Bar Linkage detail!
-        if highlight_swing and in_swing:
+        if custom_col is not None:
+            fem_col = custom_col if in_swing else (custom_col[0] // 2 + 25, custom_col[1] // 2 + 25, custom_col[2] // 2 + 25)
+            tib_col = (245, 248, 255) if in_swing else (185, 200, 222)
+            foot_col = custom_col if in_swing else (0, 230, 118)
+        elif highlight_swing and in_swing:
             fem_col = (244, 114, 182)   # Bright pink/magenta during fast swing
             tib_col = (255, 196, 64)    # Warm amber tibia in air
             foot_col = (255, 214, 0)    # Gold airborne foot
@@ -380,4 +393,85 @@ def draw_gait_timeline(gfx, vx, vy, vw, vh, gait_phase, swing_duty, air_ms, cycl
     gfx.render_text(
         f"Cycle:{cycle_hz:.2f}Hz  |  Push:{stance_spd:.0f}  Arch:{swing_spd:.0f} d/s",
         vx + vw // 2, vy + vh - 10, gfx.font_small, 0, 229, 255, align="center_both",
+    )
+
+
+def draw_creep_phase_diagram(
+    gfx, vx, vy, vw, vh, gait_phase, swing_duty, leg_starts, air_ms, cycle_hz, on_drag_leg=None
+):
+    """Draw interactive 4-channel CREEP gait phase timeline (FR, RL, FL, RR) with drag-to-slide bars."""
+    gfx.fill_rect(vx, vy, vw, vh, 10, 14, 24)
+    gfx.draw_rect(vx, vy, vw, vh, 45, 58, 88)
+    gfx.render_text("4-LEG GAIT PHASE DIAGRAM (Drag Bars!)", vx + vw // 2, vy + 10, gfx.font_small, 0, 229, 255, align="center_both")
+
+    bx = vx + 36
+    bw = vw - 46
+    bar_h = 16
+    d = max(0.06, min(0.45, swing_duty))
+
+    # Row order matches Petoi Bittle wave: FR (1), RL (2), FL (0), RR (3)
+    rows = [
+        ("FR", 1, (6, 182, 212)),
+        ("RL", 2, (56, 189, 248)),
+        ("FL", 0, (255, 196, 0)),
+        ("RR", 3, (236, 72, 153)),
+    ]
+
+    air_count = 0
+    for idx, (lbl, leg_idx, col) in enumerate(rows):
+        ry = vy + 22 + idx * 21
+        st = leg_starts[leg_idx] % 1.0
+        lp = (gait_phase - st + 1.0) % 1.0
+        in_air = (lp < d)
+        if in_air:
+            air_count += 1
+
+        gfx.render_text(lbl, vx + 8, ry + bar_h // 2, gfx.font_small, col[0], col[1], col[2], align="left_mid")
+        # Track background
+        gfx.fill_rect(bx, ry, bw, bar_h, 18, 26, 42)
+        gfx.draw_rect(bx, ry, bw, bar_h, 42, 58, 88)
+
+        # Swing bar (handles wraparound across 1.0 -> 0.0 cleanly!)
+        s0 = st
+        s1 = st + d
+        b_col = col if in_air else (int(col[0] * 0.72), int(col[1] * 0.72), int(col[2] * 0.72))
+        if s1 <= 1.0:
+            sx = bx + int(s0 * bw)
+            sw = max(4, int(d * bw))
+            gfx.fill_rect(sx, ry + 2, sw, bar_h - 4, b_col[0], b_col[1], b_col[2])
+        else:
+            sx1 = bx + int(s0 * bw)
+            sw1 = max(2, bx + bw - sx1)
+            sw2 = max(2, int((s1 - 1.0) * bw))
+            gfx.fill_rect(sx1, ry + 2, sw1, bar_h - 4, b_col[0], b_col[1], b_col[2])
+            gfx.fill_rect(bx, ry + 2, sw2, bar_h - 4, b_col[0], b_col[1], b_col[2])
+
+        # Bright white start-edge handle tick
+        hx = bx + int(s0 * bw)
+        gfx.fill_rect(hx, ry + 1, 2, bar_h - 2, 255, 255, 255)
+
+        if on_drag_leg is not None:
+            def _make_drag(l_id):
+                def _drag(mx, my):
+                    p_new = max(0.0, min(0.99, (mx - bx) / float(max(1, bw))))
+                    on_drag_leg(l_id, p_new)
+                return _drag
+
+            cb = _make_drag(leg_idx)
+            gfx.register_hotspot(
+                bx - 4, ry, bw + 8, bar_h,
+                on_click=lambda fn=cb: fn(gfx.mouse_x, gfx.mouse_y),
+                on_drag=cb,
+            )
+
+    # Sweeping gold playhead across all 4 leg tracks
+    ph_x = bx + int((gait_phase % 1.0) * bw)
+    gfx.draw_thick_line(ph_x, vy + 20, ph_x, vy + 104, 2, 255, 214, 0)
+
+    delay_frac = (leg_starts[2] - leg_starts[1] + 1.0) % 1.0
+    delay_ms = int(round((delay_frac / max(0.1, cycle_hz)) * 1000.0))
+    planted = 4 - air_count
+    gfx.render_text(
+        f"Air:{air_ms:.0f}ms | FR->RL:{delay_ms}ms | {planted} Feet Down",
+        vx + vw // 2, vy + vh - 12, gfx.font_small, 180, 206, 236, align="center_both",
     )

@@ -423,8 +423,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
                                       ? (RobotMode)state.currentMode
                                       : (RobotMode)state.lastActiveGait);
     bool isTrot = (activeGait == MODE_TROT);
-    const float *phaseOffsets = isTrot ? TROT_PHASE_OFFSET : WALK_PHASE_OFFSET;
-    // In CREEP, cap swingDuty at 0.34 (with even 0.25 spacing, gives up to ~26% diagonal wave overlap at higher AirT!)
+    // In CREEP, cap swingDuty at 0.34 (supports smooth diagonal overlap while respecting AirT)
     float maxSwingDuty = isTrot ? constrain(state.gait.trotSwingDuty, 0.20f, 0.50f) : 0.34f;
     float swingDuty = maxSwingDuty;
 
@@ -449,6 +448,29 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         }
     } else {
         state.gaitPhase = 0.0f;
+    }
+
+    // Resolve Per-Leg Lift Start Phases [0..1) for FL=0, FR=1, RL=2, RR=3
+    float legStarts[NUM_LEGS];
+    if (isTrot) {
+        legStarts[0] = 0.00f; // FL
+        legStarts[1] = 0.50f; // FR
+        legStarts[2] = 0.50f; // RL
+        legStarts[3] = 0.00f; // RR
+    } else if (state.gait.creepCustomPhases) {
+        for (int k = 0; k < NUM_LEGS; k++) {
+            float p = fmodf(state.gait.creepPhase[k], 1.0f);
+            if (p < 0.0f) p += 1.0f;
+            legStarts[k] = p;
+        }
+    } else {
+        // Auto Overlap % (0% = even 1-2-3-4 Crawl, 25% = Bittle Creep, 100% = Trot!)
+        float ov = constrain(state.gait.creepOverlapPct, 0.0f, 100.0f) / 100.0f;
+        float delayFrac = 0.25f * (1.0f - ov);
+        legStarts[1] = 0.00f;               // FR
+        legStarts[2] = delayFrac;           // RL
+        legStarts[0] = 0.50f;               // FL
+        legStarts[3] = 0.50f + delayFrac;   // RR
     }
 
     // 3c. Subtle Dynamic COG Balance Sway for Overlapping Diagonal-Wave CREEP
@@ -527,7 +549,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             float latScale = constrain(strafeCmd + ackermannLat, -1.0f, 1.0f) * worldRightSign;
             float halfStrideY = 0.5f * (state.gait.walkStrideLength * 0.60f) * latScale;
 
-            float legPhase = fmodf(state.gaitPhase + phaseOffsets[i], 1.0f);
+            float legPhase = fmodf(state.gaitPhase - legStarts[i] + 1.0f, 1.0f);
             float gaitX = 0.0f;
             float gaitY = 0.0f;
             float gaitZ = 0.0f;

@@ -59,6 +59,10 @@ class RobotClient:
         self.input_ease = 0.45
         self.step_height = 20.0
         self.stride_length = 28.0
+        # CREEP Gait Phase Composer (Overlap % or Manual Per-Leg Start Phases [0..1) for FL, FR, RL, RR)
+        self.creep_overlap = 25.0
+        self.creep_custom = False
+        self.creep_phases = [0.50, 0.00, 0.19, 0.69]  # [FL, FR, RL, RR]
 
         # 4-Bar Linkage & Chassis Dimensions (mm)
         self.linkage = {
@@ -771,6 +775,13 @@ class RobotClient:
             self.input_ease = float(data.get("inputEase", self.input_ease))
             self.step_height = float(data.get("stepHeight", self.step_height))
             self.stride_length = float(data.get("strideLength", self.stride_length))
+            if "creepOverlap" in data:
+                self.creep_overlap = float(data["creepOverlap"])
+            if "creepCustom" in data:
+                self.creep_custom = bool(data["creepCustom"])
+            cp = data.get("creepPhases")
+            if isinstance(cp, list) and len(cp) >= 4:
+                self.creep_phases = [round(max(0.0, min(0.99, float(cp[i]))), 2) for i in range(4)]
             lnk = data.get("linkage")
             if isinstance(lnk, dict):
                 for k in self.linkage:
@@ -947,8 +958,45 @@ class RobotClient:
                 "inputEase": round(self.input_ease, 2),
                 "stepH": round(self.step_height, 1),
                 "stride": round(self.stride_length, 1),
+                "creepOv": round(self.creep_overlap, 0),
+                "creepCust": 1 if self.creep_custom else 0,
+                "cp0": round(self.creep_phases[0], 2),
+                "cp1": round(self.creep_phases[1], 2),
+                "cp2": round(self.creep_phases[2], 2),
+                "cp3": round(self.creep_phases[3], 2),
                 "save": 1 if save else 0,
             }
+
+    def set_creep_overlap(self, ov_pct):
+        ov = max(0.0, min(100.0, round(float(ov_pct))))
+        d = round(0.25 * (1.0 - ov / 100.0), 2)
+        with self.lock:
+            self.creep_overlap = ov
+            self.creep_custom = False
+            self.creep_phases = [0.50, 0.00, d, round(0.50 + d, 2)]
+        self.queue_pose_update(save=False)
+
+    def set_creep_custom(self, flag):
+        with self.lock:
+            self.creep_custom = bool(flag)
+            if not self.creep_custom:
+                d = round(0.25 * (1.0 - self.creep_overlap / 100.0), 2)
+                self.creep_phases = [0.50, 0.00, d, round(0.50 + d, 2)]
+        self.queue_pose_update(save=False)
+
+    def set_creep_leg_phase(self, leg_idx, phase_01):
+        p = round(max(0.0, min(0.99, float(phase_01))), 2)
+        with self.lock:
+            self.creep_phases[leg_idx] = p
+            self.creep_custom = True
+        self.queue_pose_update(save=False)
+
+    def apply_creep_preset(self, ov_pct, custom, phases_list):
+        with self.lock:
+            self.creep_overlap = max(0.0, min(100.0, float(ov_pct)))
+            self.creep_custom = bool(custom)
+            self.creep_phases = [round(max(0.0, min(0.99, float(phases_list[i]))), 2) for i in range(4)]
+        self.queue_pose_update(save=False)
 
     def queue_linkage_update(self, save=False):
         with self.lock:

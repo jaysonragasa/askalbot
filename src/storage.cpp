@@ -18,6 +18,12 @@ void ConfigStorage::load(RobotState &state) {
     state.gait.inputEase           = prefs_.getFloat("inEase",    state.gait.inputEase);
     state.gait.walkStepHeight      = prefs_.getFloat("stepH",     state.gait.walkStepHeight);
     state.gait.walkStrideLength    = prefs_.getFloat("stride",    state.gait.walkStrideLength);
+    state.gait.creepOverlapPct     = prefs_.getFloat("crpOv",     state.gait.creepOverlapPct);
+    state.gait.creepCustomPhases   = prefs_.getBool("crpCust",    state.gait.creepCustomPhases);
+    state.gait.creepPhase[0]       = prefs_.getFloat("crpP0",     state.gait.creepPhase[0]);
+    state.gait.creepPhase[1]       = prefs_.getFloat("crpP1",     state.gait.creepPhase[1]);
+    state.gait.creepPhase[2]       = prefs_.getFloat("crpP2",     state.gait.creepPhase[2]);
+    state.gait.creepPhase[3]       = prefs_.getFloat("crpP3",     state.gait.creepPhase[3]);
 
     // 4-Bar Linkage & Chassis dimensions
     state.linkage.coxa       = prefs_.getFloat("l_coxa",    state.linkage.coxa);
@@ -86,6 +92,12 @@ void ConfigStorage::savePose(const RobotState &state) {
     prefs_.putFloat("inEase",    state.gait.inputEase);
     prefs_.putFloat("stepH",     state.gait.walkStepHeight);
     prefs_.putFloat("stride",    state.gait.walkStrideLength);
+    prefs_.putFloat("crpOv",     state.gait.creepOverlapPct);
+    prefs_.putBool("crpCust",    state.gait.creepCustomPhases);
+    prefs_.putFloat("crpP0",     state.gait.creepPhase[0]);
+    prefs_.putFloat("crpP1",     state.gait.creepPhase[1]);
+    prefs_.putFloat("crpP2",     state.gait.creepPhase[2]);
+    prefs_.putFloat("crpP3",     state.gait.creepPhase[3]);
     prefs_.putFloat("l_coxa",    state.linkage.coxa);
     prefs_.putFloat("l_femur",   state.linkage.femur);
     prefs_.putFloat("l_tibia",   state.linkage.tibia);

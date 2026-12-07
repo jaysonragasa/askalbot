@@ -1,20 +1,22 @@
-"""Page 3: LEG — Grouped Sub-Tabs for POSE | SPEED | EASE."""
+"""Page 3: LEG — Grouped Sub-Tabs for POSE | SPEED | CREEP | EASE."""
 
 from .base import BasePage
 from .pose_page import PosePage
 from .speed_page import SpeedPage
+from .creep_page import CreepPage
 from .ease_page import EasePage
 from ..constants import SCREEN_W
 
 
 class LegPage(BasePage):
     title = "3. LEG"
-    legend = "[L1/R1] Sub-Tab (POSE/SPEED/EASE)  |  [L-Stick+A] Click/Drag  |  [D-Pad] Fine Step  |  [X] E-STOP"
+    legend = "[L1/R1] Sub-Tab (POSE/SPEED/CREEP/EASE)  |  [L-Stick+A] Click/Drag  |  [D-Pad] Step  |  [Y] Slow-Mo"
 
     def __init__(self):
         self.sub_pages = [
             PosePage(),
             SpeedPage(),
+            CreepPage(),
             EasePage(),
         ]
         self.sub_idx = 0
