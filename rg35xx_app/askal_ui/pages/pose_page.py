@@ -45,7 +45,7 @@ class PosePage(BasePage):
             elif idx == 3:
                 app.robot.step_height = round(max(5.0, min(35.0, app.robot.step_height + direction * step)), 1)
             elif idx == 4:
-                app.robot.stride_length = round(max(5.0, min(50.0, app.robot.stride_length + direction * step)), 1)
+                app.robot.stride_length = round(max(5.0, min(100.0, app.robot.stride_length + direction * step)), 1)
         if idx <= 4:
             app.robot.queue_pose_update(save=False)
 
@@ -71,7 +71,7 @@ class PosePage(BasePage):
 
     def _set_stride(self, app, v):
         with app.robot.lock:
-            app.robot.stride_length = round(max(5.0, min(50.0, v)), 1)
+            app.robot.stride_length = round(max(5.0, min(100.0, v)), 1)
         app.robot.queue_pose_update(save=False)
 
     def _reset_defaults(self, app):
@@ -163,7 +163,7 @@ class PosePage(BasePage):
             ("Init Y", iy, 5.0, 55.0, "{:.1f}mm", (0, 229, 255), lambda v: self._set_init_y(app, v)),
             ("Init Z", iz, -135.0, -45.0, "{:.1f}mm", (0, 229, 255), lambda v: self._set_init_z(app, v)),
             ("Step H", sh, 5.0, 35.0, "{:.1f}mm", (0, 230, 118), lambda v: self._set_step_h(app, v)),
-            ("Stride", sl, 5.0, 50.0, "{:.1f}mm", (0, 230, 118), lambda v: self._set_stride(app, v)),
+            ("Stride", sl, 5.0, 100.0, "{:.1f}mm", (0, 230, 118), lambda v: self._set_stride(app, v)),
         ]
 
         for idx, (lbl, val, min_v, max_v, fmt, col, setter) in enumerate(sliders):

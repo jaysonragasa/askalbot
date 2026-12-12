@@ -194,13 +194,18 @@ void DiscoveryService::handleCommandPacket(const char *json, RobotState &state,
         if (extractFloatField(json, "roll", v))   state.input.joyRoll   = constrain(v, -1.0f, 1.0f);
         if (extractIntField(json, "step", stepInt)) state.input.stepInPlace = (stepInt != 0);
 
-        // Optional Live Dance / Pose Body Shifts & Individual Paw Lifts (reset to 0 when omitted!)
-        state.input.bodyShiftX = extractFloatField(json, "sx", v) ? constrain(v, -35.0f, 35.0f) : 0.0f;
-        state.input.bodyShiftY = extractFloatField(json, "sy", v) ? constrain(v, -30.0f, 30.0f) : 0.0f;
-        state.input.bodyShiftZ = extractFloatField(json, "sz", v) ? constrain(v, -30.0f, 40.0f) : 0.0f;
+        // Optional Live Dance / Pose Body Shifts, Body Yaw & Per-Leg 3D Foot Offsets (reset to 0 when omitted!)
+        state.input.bodyShiftX = extractFloatField(json, "sx", v)  ? constrain(v, -35.0f, 35.0f) : 0.0f;
+        state.input.bodyShiftY = extractFloatField(json, "sy", v)  ? constrain(v, -30.0f, 30.0f) : 0.0f;
+        state.input.bodyShiftZ = extractFloatField(json, "sz", v)  ? constrain(v, -30.0f, 40.0f) : 0.0f;
+        state.input.bodyYawDeg = extractFloatField(json, "yaw", v) ? constrain(v, -22.0f, 22.0f) : 0.0f;
         const char *liftKeys[NUM_LEGS] = {"l0", "l1", "l2", "l3"};
+        const char *fxKeys[NUM_LEGS]   = {"fx0", "fx1", "fx2", "fx3"};
+        const char *fyKeys[NUM_LEGS]   = {"fy0", "fy1", "fy2", "fy3"};
         for (int i = 0; i < NUM_LEGS; i++) {
-            state.input.legLift[i] = extractFloatField(json, liftKeys[i], v) ? constrain(v, 0.0f, 65.0f) : 0.0f;
+            state.input.legLift[i] = extractFloatField(json, liftKeys[i], v) ? constrain(v, 0.0f, 65.0f)   : 0.0f;
+            state.input.footX[i]   = extractFloatField(json, fxKeys[i], v)   ? constrain(v, -38.0f, 38.0f) : 0.0f;
+            state.input.footY[i]   = extractFloatField(json, fyKeys[i], v)   ? constrain(v, -32.0f, 32.0f) : 0.0f;
         }
         return;
     }
@@ -217,7 +222,7 @@ void DiscoveryService::poll(RobotState &state, ServoDriver &servos, unsigned lon
         int packetSize = udp_.parsePacket();
         if (packetSize <= 0) break;
 
-        char buf[256];
+        char buf[512];
         int len = udp_.read(buf, sizeof(buf) - 1);
         if (len <= 0) continue;
         buf[len] = '\0';

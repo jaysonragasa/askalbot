@@ -308,15 +308,21 @@ class SimRobot:
         self.dance_pose = {
             "pitch": 0.0,
             "roll": 0.0,
+            "yaw": 0.0,
             "shift_x": 0.0,
             "shift_y": 0.0,
             "z_off": 0.0,
             "lifts": [0.0, 0.0, 0.0, 0.0],
+            "foot_x": [0.0, 0.0, 0.0, 0.0],
+            "foot_y": [0.0, 0.0, 0.0, 0.0],
         }
         self._smooth_lifts = [0.0, 0.0, 0.0, 0.0]
+        self._smooth_foot_x = [0.0, 0.0, 0.0, 0.0]
+        self._smooth_foot_y = [0.0, 0.0, 0.0, 0.0]
         self._smooth_shift_x = 0.0
         self._smooth_shift_y = 0.0
         self._smooth_z_off = 0.0
+        self._smooth_yaw = 0.0
 
         # 4 legs x 3 joints [coxa, femur, tibia]
         self.target_angles = [[90.0, 90.0, 90.0] for _ in range(4)]
@@ -506,12 +512,18 @@ class SimRobot:
             self.running_active = False
             dp = self.dance_pose
             p_alpha = min(1.0, 14.0 * dt)
-            self._smooth_shift_x += (dp["shift_x"] - self._smooth_shift_x) * p_alpha
-            self._smooth_shift_y += (dp["shift_y"] - self._smooth_shift_y) * p_alpha
-            self._smooth_z_off += (dp["z_off"] - self._smooth_z_off) * p_alpha
+            self._smooth_shift_x += (dp.get("shift_x", 0.0) - self._smooth_shift_x) * p_alpha
+            self._smooth_shift_y += (dp.get("shift_y", 0.0) - self._smooth_shift_y) * p_alpha
+            self._smooth_z_off += (dp.get("z_off", 0.0) - self._smooth_z_off) * p_alpha
+            self._smooth_yaw += (dp.get("yaw", 0.0) - self._smooth_yaw) * p_alpha
+            fx_list = dp.get("foot_x", (0.0, 0.0, 0.0, 0.0))
+            fy_list = dp.get("foot_y", (0.0, 0.0, 0.0, 0.0))
+            lf_list = dp.get("lifts", (0.0, 0.0, 0.0, 0.0))
             for i in range(4):
-                self._smooth_lifts[i] += (dp["lifts"][i] - self._smooth_lifts[i]) * p_alpha
-                self.leg_in_swing[i] = (self._smooth_lifts[i] > 6.0)
+                self._smooth_lifts[i] += (lf_list[i] - self._smooth_lifts[i]) * p_alpha
+                self._smooth_foot_x[i] += (fx_list[i] - self._smooth_foot_x[i]) * p_alpha
+                self._smooth_foot_y[i] += (fy_list[i] - self._smooth_foot_y[i]) * p_alpha
+                self.leg_in_swing[i] = (self._smooth_lifts[i] > 3.5)
 
             # Optional AUTO-COG Balance Shift when 1 paw is lifted (shifts body toward 3 planted feet!)
             des_auto_x, des_auto_y = 0.0, 0.0
@@ -529,16 +541,20 @@ class SimRobot:
             self.auto_shift_x += (des_auto_x - self.auto_shift_x) * min(1.0, 8.0 * dt)
             self.auto_shift_y += (des_auto_y - self.auto_shift_y) * min(1.0, 8.0 * dt)
 
-            pitch_rad = math.radians(_clamp(dp["pitch"], -20.0, 20.0))
-            roll_rad = math.radians(_clamp(dp["roll"], -20.0, 20.0))
+            pitch_rad = math.radians(_clamp(dp.get("pitch", 0.0), -20.0, 20.0))
+            roll_rad = math.radians(_clamp(dp.get("roll", 0.0), -20.0, 20.0))
+            yaw_rad = math.radians(_clamp(self._smooth_yaw, -22.0, 22.0))
             target_pitch = pitch_rad
             target_roll = roll_rad
+            if self.dance_mode:
+                self.yaw = yaw_rad
 
             eff_init_z = _clamp(self.init_z + self._smooth_z_off, self.cfg["minZ"], self.cfg["maxZ"])
             target_body_z = -eff_init_z
 
             half_l = self.cfg["bodyL"] * 0.5
             half_w = self.cfg["bodyW"] * 0.5
+            cy, sy = math.cos(-yaw_rad), math.sin(-yaw_rad)
             cp, sp = math.cos(pitch_rad), math.sin(pitch_rad)
             cr, sr = math.cos(-roll_rad), math.sin(-roll_rad)
             tot_sx = self._smooth_shift_x + self.auto_shift_x
@@ -555,9 +571,14 @@ class SimRobot:
                 fy_w = left_sign * (half_w + self.init_y) - tot_sy
                 fz_w = eff_init_z
 
-                x1 = fx_w * cp + fz_w * sp
-                y1 = fy_w
-                z1 = -fx_w * sp + fz_w * cp
+                # Inverse rotation: Rx(-roll) * Ry(+pitch) * Rz(-yaw)
+                x0 = fx_w * cy - fy_w * sy
+                y0 = fx_w * sy + fy_w * cy
+                z0 = fz_w
+
+                x1 = x0 * cp + z0 * sp
+                y1 = y0
+                z1 = -x0 * sp + z0 * cp
                 x2 = x1
                 y2 = y1 * cr - z1 * sr
                 z2 = y1 * sr + z1 * cr
@@ -566,11 +587,17 @@ class SimRobot:
                 leg_y = (y2 - left_sign * half_w) * left_sign
                 leg_z = z2
 
-                # Apply individual paw lift! Front paws extend forward cleanly when waving hello!
+                # Apply individual 3D foot slide + skim/paw lift!
                 lift = self._smooth_lifts[i]
-                if lift > 0.2:
+                sfx = self._smooth_foot_x[i]
+                sfy = self._smooth_foot_y[i]
+                has_xy = abs(sfx) > 0.25 or abs(sfy) > 0.25
+                if lift > 0.2 or has_xy:
+                    leg_x += sfx
+                    leg_y += sfy * left_sign
                     leg_z += lift
-                    leg_x += (lift * 0.55) if is_front else (-lift * 0.35)
+                    if not has_xy and lift > 22.0:
+                        leg_x += (lift * 0.55) if is_front else (-lift * 0.35)
 
                 leg_y = _clamp(leg_y, -35.0, 55.0)
                 leg_z = _clamp(leg_z, -135.0, -25.0)

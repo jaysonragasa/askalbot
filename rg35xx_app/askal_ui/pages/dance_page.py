@@ -16,7 +16,7 @@ class DancePage(BasePage):
     title = "6. DANCE"
     allows_robot_control = True  # Streams live pose/paws or IDLE pet life when PHYSICAL LIVE is ON
     enable_virtual_mouse = True  # Virtual mouse cursor enabled for clicking tabs & buttons!
-    legend = "Click Sub-Tab: DANCE/IDLE | L-STK:MOUSE R-STK:TILT | L3:LIVE ROBOT | A:CLICK/CAP Y:PLAY"
+    legend = "D-PAD:LEAN/HT F+LR:DUR | R-STK:TILT | L3:CENTER F+L3:LIVE | A:CAP Y:PLAY"
 
     def __init__(self):
         self.sub_idx = 0  # 0 = DANCE STUDIO, 1 = IDLE (PET LIFE)
@@ -36,7 +36,10 @@ class DancePage(BasePage):
         self.lean_x = 0.0
         self.lean_y = 0.0
         self.z_off = 0.0
+        self.yaw = 0.0
         self.lifts = [0.0, 0.0, 0.0, 0.0]
+        self.foot_x = [0.0, 0.0, 0.0, 0.0]
+        self.foot_y = [0.0, 0.0, 0.0, 0.0]
 
         # Hold timers
         self._r3_hold_start = None
@@ -124,6 +127,32 @@ class DancePage(BasePage):
         app.sound.play_armed()
         app.show_toast("PHYSICAL LIVE: ON — Sticks & L1/R1/L2/R2 Move Real Robot!", 2.2)
 
+    def _center_pose(self, app):
+        self.sequencer.playing = False
+        self.lean_x = 0.0
+        self.lean_y = 0.0
+        self.z_off = 0.0
+        self.yaw = 0.0
+        self.lifts = [0.0, 0.0, 0.0, 0.0]
+        self.foot_x = [0.0, 0.0, 0.0, 0.0]
+        self.foot_y = [0.0, 0.0, 0.0, 0.0]
+        app.sound.play_tick(1)
+        app.show_toast("POSE CENTERED TO NEUTRAL")
+
+    def _cycle_preset_step(self, app, delta):
+        pname = self.sequencer.cycle_preset(delta)
+        app.sound.play_tick(2 if delta > 0 else 1)
+        app.show_toast(f"PRESET STEP: {pname}", 1.4)
+
+    def _add_preset_step(self, app):
+        added, pname = self.sequencer.append_preset_step()
+        if added > 0:
+            app.sound.play_bound()
+            app.show_toast(f"ADDED {pname} (+{added} keys -> {len(self.sequencer.frames)} total)", 1.9)
+        else:
+            app.sound.play_error()
+            app.show_toast("SLOT FULL (MAX 32 KEYFRAMES)")
+
     def _toggle_paw(self, app, leg_i, leg_lbl):
         self.sequencer.playing = False
         lift_h = 46.0 if self.sim_robot.cfg["bodyL"] < 195.0 else 56.0
@@ -136,19 +165,22 @@ class DancePage(BasePage):
         self.sequencer.playing = False
         dp = self.sim_robot.dance_pose
         ok = self.sequencer.capture(
-            pitch=dp["pitch"],
-            roll=dp["roll"],
-            shift_x=dp["shift_x"],
-            shift_y=dp["shift_y"],
-            z_off=dp["z_off"],
-            lifts=dp["lifts"],
+            pitch=dp.get("pitch", 0.0),
+            roll=dp.get("roll", 0.0),
+            yaw=dp.get("yaw", 0.0),
+            shift_x=dp.get("shift_x", 0.0),
+            shift_y=dp.get("shift_y", 0.0),
+            z_off=dp.get("z_off", 0.0),
+            lifts=dp.get("lifts", [0.0, 0.0, 0.0, 0.0]),
+            foot_x=dp.get("foot_x", [0.0, 0.0, 0.0, 0.0]),
+            foot_y=dp.get("foot_y", [0.0, 0.0, 0.0, 0.0]),
         )
         if ok:
             app.sound.play_bound()
             app.show_toast(f"SAVED KEY #{len(self.sequencer.frames)} ({self.sequencer.step_duration_ms}ms)")
         else:
             app.sound.play_error()
-            app.show_toast("SLOT FULL (MAX 24 KEYFRAMES)")
+            app.show_toast("SLOT FULL (MAX 32 KEYFRAMES)")
 
     def _toggle_play(self, app):
         if len(self.sequencer.frames) < 2:
@@ -180,10 +212,14 @@ class DancePage(BasePage):
             self.lean_x = fr["shift_x"]
             self.lean_y = fr["shift_y"]
             self.z_off = fr["z_off"]
+            self.yaw = fr.get("yaw", 0.0)
             self.lifts = list(fr["lifts"])
+            self.foot_x = list(fr.get("foot_x", [0.0, 0.0, 0.0, 0.0]))
+            self.foot_y = list(fr.get("foot_y", [0.0, 0.0, 0.0, 0.0]))
             self.sim_robot.dance_pose = dict(fr)
             app.sound.play_tick(2)
-            app.show_toast(f"LOADED KEY #{idx + 1} ({fr['duration_ms']}ms)")
+            tag_s = f" [{fr['tag']}]" if fr.get("tag") else ""
+            app.show_toast(f"LOADED KEY #{idx + 1}{tag_s} ({fr['duration_ms']}ms)")
 
     def _drag_3d_lean(self, mx, my, vx, vy, vw, vh):
         self.sequencer.playing = False
@@ -199,9 +235,12 @@ class DancePage(BasePage):
             return self.idle_sub.handle_input(app, dt, dpad_ready, dx, dy)
         now = time.time()
 
-        # L3 = Toggle PHYSICAL LIVE PREVIEW (OFF: 3D Sim Only <-> ON: Real Robot Mirrors Instantly!)
+        # L3 = Instant Center Pose | F + L3 = Toggle PHYSICAL LIVE PREVIEW!
         if app.just_pressed("L3"):
-            self._toggle_physical_live(app)
+            if app.buttons["F"]:
+                self._toggle_physical_live(app)
+            else:
+                self._center_pose(app)
 
         # R3 tap = Cycle COG Battery Mount; Hold 0.55s = Toggle AUTO-COG Balance
         if app.just_pressed("R3"):
@@ -227,18 +266,26 @@ class DancePage(BasePage):
             if app.just_pressed(btn_name):
                 self._toggle_paw(app, leg_i, leg_lbl)
 
-        # D-Pad Up/Down = Squat / Rise body height; Left/Right = Step Duration
-        if app.buttons["UP"]:
-            self.sequencer.playing = False
-            self.z_off = max(-22.0, self.z_off - 38.0 * dt)
-        if app.buttons["DOWN"]:
-            self.sequencer.playing = False
-            self.z_off = min(32.0, self.z_off + 38.0 * dt)
-        if dpad_ready and dx != 0:
-            ms = self.sequencer.adjust_duration(dx * 50)
-            app.sound.play_tick(2 if dx > 0 else 1)
-            app.show_toast(f"KEYFRAME DURATION: {ms} ms")
-            return True
+        # D-Pad: Up/Down = Rise/Squat | Left/Right = Lean Left/Right | F + Left/Right = Keyframe Duration
+        if app.buttons["F"]:
+            if dpad_ready and dx != 0:
+                ms = self.sequencer.adjust_duration(dx * 50)
+                app.sound.play_tick(2 if dx > 0 else 1)
+                app.show_toast(f"KEYFRAME DURATION: {ms} ms")
+                return True
+        else:
+            if app.buttons["UP"]:
+                self.sequencer.playing = False
+                self.z_off = max(-22.0, self.z_off - 38.0 * dt)
+            if app.buttons["DOWN"]:
+                self.sequencer.playing = False
+                self.z_off = min(32.0, self.z_off + 38.0 * dt)
+            if app.buttons["LEFT"]:
+                self.sequencer.playing = False
+                self.lean_y = min(26.0, self.lean_y + 42.0 * dt)
+            if app.buttons["RIGHT"]:
+                self.sequencer.playing = False
+                self.lean_y = max(-26.0, self.lean_y - 42.0 * dt)
 
         # A = Capture keyframe ONLY if mouse did NOT click a UI button/tab!
         if app.just_pressed("A") and not getattr(app, "mouse_clicked_hotspot", False):
@@ -279,17 +326,20 @@ class DancePage(BasePage):
             self.sim_robot.dance_pose = {
                 "pitch": -app.ry * 15.0,          # R-Stick ALWAYS controls live Pitch & Roll!
                 "roll": app.rx * 15.0,
+                "yaw": self.yaw,
                 "shift_x": sx,
                 "shift_y": sy,
                 "z_off": self.z_off,
                 "lifts": list(self.lifts),
+                "foot_x": list(self.foot_x),
+                "foot_y": list(self.foot_y),
             }
 
         # Step 3D preview physics & COG stability!
         self._sync_sim_geometry_from_real(app)
         self.sim_robot.update(dt, self.world)
 
-        # Stream LIVE pose + paw lifts + AUTO-COG shift directly to physical robot if LIVE is ON!
+        # Stream LIVE pose + 3D foot slides + paw lifts + AUTO-COG shift directly to physical robot if LIVE is ON!
         if self.physical_live:
             with app.robot.lock:
                 still_armed = app.robot.armed
@@ -300,19 +350,22 @@ class DancePage(BasePage):
             else:
                 dp = self.sim_robot.dance_pose
                 # Include AUTO-COG balance shift if enabled so the real robot shifts weight too!
-                sx_send = dp["shift_x"] + (self.sim_robot.auto_shift_x if self.sim_robot.auto_cog_balance else 0.0)
-                sy_send = dp["shift_y"] + (self.sim_robot.auto_shift_y if self.sim_robot.auto_cog_balance else 0.0)
+                sx_send = dp.get("shift_x", 0.0) + (self.sim_robot.auto_shift_x if self.sim_robot.auto_cog_balance else 0.0)
+                sy_send = dp.get("shift_y", 0.0) + (self.sim_robot.auto_shift_y if self.sim_robot.auto_cog_balance else 0.0)
                 app.robot.set_control(
                     fwd=0.0,
                     turn=0.0,
                     strafe=0.0,
-                    pitch=max(-1.0, min(1.0, dp["pitch"] / 15.0)),
-                    roll=max(-1.0, min(1.0, dp["roll"] / 15.0)),
+                    pitch=max(-1.0, min(1.0, dp.get("pitch", 0.0) / 15.0)),
+                    roll=max(-1.0, min(1.0, dp.get("roll", 0.0) / 15.0)),
                     step=0,
                     sx=sx_send,
                     sy=sy_send,
-                    sz=dp["z_off"],
-                    lifts=dp["lifts"],
+                    sz=dp.get("z_off", 0.0),
+                    lifts=dp.get("lifts", (0.0, 0.0, 0.0, 0.0)),
+                    yaw=dp.get("yaw", 0.0),
+                    foot_x=dp.get("foot_x", (0.0, 0.0, 0.0, 0.0)),
+                    foot_y=dp.get("foot_y", (0.0, 0.0, 0.0, 0.0)),
                 )
         else:
             app.robot.set_control(0.0, 0.0, 0.0, 0.0, 0.0, 0)
@@ -399,20 +452,13 @@ class DancePage(BasePage):
             ),
         )
         # Clickable ZERO LEAN mini button at bottom-right of 3D viewport
-        zrx, zry, zrw, zrh = vx + vw - 76, vy + vh - 24, 70, 18
+        zrx, zry, zrw, zrh = vx + vw - 80, vy + vh - 24, 74, 18
         gfx.fill_rect(zrx, zry, zrw, zrh, 26, 36, 56, 215)
         gfx.draw_rect(zrx, zry, zrw, zrh, 74, 96, 138)
-        gfx.render_text("CENTER", zrx + zrw // 2, zry + zrh // 2, gfx.font_small, 200, 220, 245, align="center_both")
+        gfx.render_text("[L3] CTR", zrx + zrw // 2, zry + zrh // 2, gfx.font_small, 200, 220, 245, align="center_both")
         gfx.register_hotspot(
             zrx, zry, zrw, zrh,
-            on_click=lambda: (
-                setattr(self, "lean_x", 0.0),
-                setattr(self, "lean_y", 0.0),
-                setattr(self, "z_off", 0.0),
-                setattr(self, "lifts", [0.0, 0.0, 0.0, 0.0]),
-                app.sound.play_tick(1),
-                app.show_toast("POSE CENTERED TO NEUTRAL"),
-            ),
+            on_click=lambda: self._center_pose(app),
         )
 
         # ---------------------------------------------------------------------
@@ -421,83 +467,106 @@ class DancePage(BasePage):
         rx = 368
         rw = SCREEN_W - 14 - rx  # 258 px
 
-        # Prominent Clickable [L3] PHYSICAL LIVE Toggle Card
-        live_hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (rx, top_y, rw, 40))
+        # Prominent Clickable [F+L3] PHYSICAL LIVE Toggle Card (h=36)
+        live_hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (rx, top_y, rw, 36))
         if self.physical_live:
             pulse = int(30 * abs(math.sin(now * 5.0)))
-            gfx.fill_rect(rx, top_y, rw, 40, min(255, 195 + pulse), 48, 36)
-            gfx.draw_rect(rx, top_y, rw, 40, 255, 214, 0, thickness=2)
-            gfx.render_text("[L3] PHYSICAL LIVE: ON!", rx + rw // 2, top_y + 13, gfx.font_btn, 255, 255, 255, align="center_both")
-            gfx.render_text("Real robot mirrors sticks & paws", rx + rw // 2, top_y + 30, gfx.font_small, 255, 235, 190, align="center_both")
+            gfx.fill_rect(rx, top_y, rw, 36, min(255, 195 + pulse), 48, 36)
+            gfx.draw_rect(rx, top_y, rw, 36, 255, 214, 0, thickness=2)
+            gfx.render_text("[F+L3] PHYSICAL LIVE: ON!", rx + rw // 2, top_y + 12, gfx.font_btn, 255, 255, 255, align="center_both")
+            gfx.render_text("Real robot mirrors dance & slides", rx + rw // 2, top_y + 27, gfx.font_small, 255, 235, 190, align="center_both")
         else:
-            gfx.fill_rect(rx, top_y, rw, 40, 32 if live_hov else 22, 46 if live_hov else 32, 72 if live_hov else 52)
+            gfx.fill_rect(rx, top_y, rw, 36, 32 if live_hov else 22, 46 if live_hov else 32, 72 if live_hov else 52)
             bd = (255, 214, 0) if live_hov else (0, 229, 255)
-            gfx.draw_rect(rx, top_y, rw, 40, bd[0], bd[1], bd[2], thickness=2)
-            gfx.render_text("[L3] PHYSICAL LIVE: OFF", rx + rw // 2, top_y + 13, gfx.font_btn, 0, 229, 255, align="center_both")
-            gfx.render_text("Click or Press L3 to test on real bot", rx + rw // 2, top_y + 30, gfx.font_small, 170, 192, 220, align="center_both")
-        gfx.register_hotspot(rx, top_y, rw, 40, on_click=lambda: self._toggle_physical_live(app))
+            gfx.draw_rect(rx, top_y, rw, 36, bd[0], bd[1], bd[2], thickness=2)
+            gfx.render_text("[F+L3] PHYSICAL LIVE: OFF", rx + rw // 2, top_y + 12, gfx.font_btn, 0, 229, 255, align="center_both")
+            gfx.render_text("Click or F+L3 to test on real bot", rx + rw // 2, top_y + 27, gfx.font_small, 170, 192, 220, align="center_both")
+        gfx.register_hotspot(rx, top_y, rw, 36, on_click=lambda: self._toggle_physical_live(app))
 
-        # 4 Clickable Individual Paw Lift Cards (L1:FL, R1:FR, L2:RL, R2:RR)
-        paw_y = top_y + 45
+        # 4 Clickable Individual Paw Lift Cards (L1:FL, R1:FR, L2:RL, R2:RR) (h=34)
+        paw_y = top_y + 40
         paw_specs = [("L1", "FL", 0), ("R1", "FR", 1), ("L2", "RL", 2), ("R2", "RR", 3)]
         pw = (rw - 12) // 4
-        lifts = self.sim_robot.dance_pose["lifts"]
+        lifts = self.sim_robot.dance_pose.get("lifts", [0.0, 0.0, 0.0, 0.0])
         for i, (btn_lbl, leg_lbl, idx) in enumerate(paw_specs):
             px = rx + i * (pw + 4)
-            raised = lifts[idx] > 6.0
-            hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (px, paw_y, pw, 36))
+            raised = lifts[idx] > 4.0
+            hov = gfx.mouse_enabled and gfx.point_in_rect(gfx.mouse_x, gfx.mouse_y, (px, paw_y, pw, 34))
             bg = (255, 188, 0) if raised else ((36, 46, 70) if hov else (24, 30, 46))
             fg = (12, 16, 24) if raised else ((255, 255, 255) if hov else (185, 202, 228))
             bd = (255, 214, 0) if hov else ((255, 235, 120) if raised else (52, 66, 98))
-            gfx.fill_rect(px, paw_y, pw, 36, bg[0], bg[1], bg[2])
-            gfx.draw_rect(px, paw_y, pw, 36, bd[0], bd[1], bd[2], thickness=(2 if hov else 1))
-            gfx.render_text(f"{btn_lbl}:{leg_lbl}", px + pw // 2, paw_y + 11, gfx.font_small, fg[0], fg[1], fg[2], align="center_both")
+            gfx.fill_rect(px, paw_y, pw, 34, bg[0], bg[1], bg[2])
+            gfx.draw_rect(px, paw_y, pw, 34, bd[0], bd[1], bd[2], thickness=(2 if hov else 1))
+            gfx.render_text(f"{btn_lbl}:{leg_lbl}", px + pw // 2, paw_y + 10, gfx.font_small, fg[0], fg[1], fg[2], align="center_both")
             gfx.render_text(
                 f"+{int(lifts[idx])}mm" if raised else "DOWN",
-                px + pw // 2, paw_y + 26, gfx.font_small, fg[0], fg[1], fg[2], align="center_both",
+                px + pw // 2, paw_y + 24, gfx.font_small, fg[0], fg[1], fg[2], align="center_both",
             )
-            gfx.register_hotspot(px, paw_y, pw, 36, on_click=lambda li=idx, ll=leg_lbl: self._toggle_paw(app, li, ll))
+            gfx.register_hotspot(px, paw_y, pw, 34, on_click=lambda li=idx, ll=leg_lbl: self._toggle_paw(app, li, ll))
 
-        # Live Pose Readout Box
-        box_y = top_y + 86
+        # Live Pose Readout Box (h=62)
+        box_y = top_y + 78
         dp = self.sim_robot.dance_pose
-        gfx.fill_rect(rx, box_y, rw, 72, 18, 22, 34)
-        gfx.draw_rect(rx, box_y, rw, 72, 44, 58, 88)
-        gfx.render_text("LIVE POSE TARGET", rx + 10, box_y + 11, gfx.font_small, 0, 229, 255, align="left_mid")
+        gfx.fill_rect(rx, box_y, rw, 62, 18, 22, 34)
+        gfx.draw_rect(rx, box_y, rw, 62, 44, 58, 88)
+        gfx.render_text("LIVE 6-DOF POSE TARGET", rx + 10, box_y + 10, gfx.font_small, 0, 229, 255, align="left_mid")
         gfx.render_text(
-            f"Pitch: {dp['pitch']:+5.1f}°   Roll: {dp['roll']:+5.1f}°",
-            rx + 10, box_y + 29, gfx.font_mono, 215, 230, 250, align="left_mid",
+            f"P:{dp.get('pitch',0):+4.0f}° R:{dp.get('roll',0):+4.0f}° Y:{dp.get('yaw',0):+4.0f}°",
+            rx + 10, box_y + 26, gfx.font_mono, 215, 230, 250, align="left_mid",
         )
         gfx.render_text(
-            f"Lean X:{dp['shift_x']:+5.1f}   Y:{dp['shift_y']:+5.1f}mm",
-            rx + 10, box_y + 45, gfx.font_mono, 215, 230, 250, align="left_mid",
+            f"Lean X:{dp.get('shift_x',0):+4.0f} Y:{dp.get('shift_y',0):+4.0f} Z:{dp.get('z_off',0):+4.0f}",
+            rx + 10, box_y + 41, gfx.font_mono, 215, 230, 250, align="left_mid",
         )
+        has_slide = any(abs(v) > 0.5 for v in dp.get("foot_x", (0, 0, 0, 0))) or any(abs(v) > 0.5 for v in dp.get("foot_y", (0, 0, 0, 0)))
+        sc = (0, 230, 118) if has_slide else (255, 214, 0)
         gfx.render_text(
-            f"Squat Z:{dp['z_off']:+4.1f}mm  Step:{self.sequencer.step_duration_ms}ms",
-            rx + 10, box_y + 61, gfx.font_mono, 255, 214, 0, align="left_mid",
+            f"Step:{self.sequencer.step_duration_ms}ms  {'[SPOT SLIDE]' if has_slide else '[MANUAL]'}",
+            rx + 10, box_y + 54, gfx.font_mono, sc[0], sc[1], sc[2], align="left_mid",
         )
 
-        # Clickable Quick Action Buttons (2x2 grid)
-        act_y = top_y + 164
+        # Spot Preset Step Picker & Stamp Row (h=28): [<] [+ STEP: SIDE SHUFFLE] [>]
+        pre_y = top_y + 144
+        nav_w = 26
+        mid_w = rw - nav_w * 2 - 8
+        pname = self.sequencer.active_preset["name"]
+        gfx.draw_interactive_button(
+            rx, pre_y, nav_w, 28, "<",
+            active=False, idle_bg=(32, 42, 66), font=gfx.font_small,
+            on_click=lambda: self._cycle_preset_step(app, -1),
+        )
+        gfx.draw_interactive_button(
+            rx + nav_w + 4, pre_y, mid_w, 28, f"+ STEP: {pname}",
+            active=True, active_bg=(28, 128, 165), active_fg=(255, 255, 255), font=gfx.font_small,
+            on_click=lambda: self._add_preset_step(app),
+        )
+        gfx.draw_interactive_button(
+            rx + nav_w + 4 + mid_w + 4, pre_y, nav_w, 28, ">",
+            active=False, idle_bg=(32, 42, 66), font=gfx.font_small,
+            on_click=lambda: self._cycle_preset_step(app, 1),
+        )
+
+        # Clickable Quick Action Buttons (2x2 grid, h=30 each)
+        act_y = top_y + 176
         act_w = (rw - 6) // 2
         is_pl = self.sequencer.playing
         gfx.draw_interactive_button(
-            rx, act_y, act_w, 36, "[A] CAPTURE KEY",
+            rx, act_y, act_w, 30, "[A] CAPTURE KEY",
             active=True, active_bg=(0, 175, 215), active_fg=(255, 255, 255), font=gfx.font_small,
             on_click=lambda: self._capture_keyframe(app),
         )
         gfx.draw_interactive_button(
-            rx + act_w + 6, act_y, act_w, 36, "[Y] STOP DANCE" if is_pl else "[Y] PLAY LOOP",
+            rx + act_w + 6, act_y, act_w, 30, "[Y] STOP DANCE" if is_pl else "[Y] PLAY LOOP",
             active=is_pl, active_bg=(0, 210, 115), active_fg=(10, 16, 24), idle_bg=(28, 44, 66), font=gfx.font_small,
             on_click=lambda: self._toggle_play(app),
         )
         gfx.draw_interactive_button(
-            rx, act_y + 42, act_w, 36, "[B] DEL LAST",
+            rx, act_y + 34, act_w, 30, "[B] DEL LAST",
             active=False, idle_bg=(56, 36, 28), font=gfx.font_small,
             on_click=lambda: self._delete_last_key(app),
         )
         gfx.draw_interactive_button(
-            rx + act_w + 6, act_y + 42, act_w, 36, "[ST] NEXT DANCE",
+            rx + act_w + 6, act_y + 34, act_w, 30, "[ST] NEXT DANCE",
             active=False, idle_bg=(56, 30, 74), font=gfx.font_small,
             on_click=lambda: self._cycle_slot(app),
         )
@@ -530,22 +599,28 @@ class DancePage(BasePage):
         frames = self.sequencer.frames
         if not frames:
             gfx.render_text(
-                "Empty slot — Pose dog with sticks & L1/R1/L2/R2 paws (L3 to test live!), press [A] to Capture!",
+                "Empty slot — Pose w/ D-Pad, R-Stick & Paws (L3:Center), press [A] to Capture!",
                 tx + tw // 2, ty + th // 2, gfx.font_small, 165, 185, 215, align="center_both",
             )
             return
 
         n = len(frames)
+        cur = self.sequencer.cur_idx % n
         max_vis = min(n, 16)
+        start_k = max(0, min(n - max_vis, cur - max_vis // 2))
         slot_w = min(44, (tw - 60) // max(1, max_vis))
-        for k in range(max_vis):
-            fx = tx + 3 + k * slot_w
-            is_cur = (k == (self.sequencer.cur_idx % n))
+        for j in range(max_vis):
+            k = start_k + j
+            fx = tx + 3 + j * slot_w
+            is_cur = (k == cur)
             has_paw = any(v > 6.0 for v in frames[k]["lifts"])
+            has_sl = any(abs(v) > 0.5 for v in frames[k].get("foot_x", (0, 0, 0, 0))) or any(abs(v) > 0.5 for v in frames[k].get("foot_y", (0, 0, 0, 0)))
             if is_cur and is_pl:
                 fbg, ffg = (0, 210, 125), (10, 16, 24)
             elif is_cur:
                 fbg, ffg = (213, 0, 249), (255, 255, 255)
+            elif has_sl:
+                fbg, ffg = (18, 108, 146), (225, 248, 255)
             elif has_paw:
                 fbg, ffg = (128, 86, 24), (255, 232, 160)
             else:

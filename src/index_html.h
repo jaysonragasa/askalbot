@@ -433,7 +433,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
             <span>Walk Stride Length</span>
             <span class="slider-val"><span id="valStrideLength">28</span> mm</span>
           </div>
-          <input type="range" id="rngStrideLength" min="10" max="45" step="1" value="28" oninput="updatePoseSliders()">
+          <input type="range" id="rngStrideLength" min="5" max="100" step="1" value="28" oninput="updatePoseSliders()">
         </div>
       </div>
     </div>

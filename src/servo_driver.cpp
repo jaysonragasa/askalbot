@@ -86,13 +86,17 @@ void ServoDriver::stepWithSpeedLimit(RobotState &state, float dtSec, unsigned lo
 
     for (int i = 0; i < NUM_LEGS; i++) {
         // Gentle 140 deg/s for SLEEP and stationary STAND/wake transitions,
-        // fast swingSpeedDegPerSec when lifted in the air, servoSpeedDegPerSec on ground
+        // fast swingSpeedDegPerSec when lifted in the air, servoSpeedDegPerSec on ground or during live dance!
+        bool danceFootActive = state.legInSwing[i] ||
+                               (fabsf(state.input.smoothFootX[i]) > 0.25f) ||
+                               (fabsf(state.input.smoothFootY[i]) > 0.25f) ||
+                               (fabsf(state.input.smoothYaw) > 0.3f);
         bool gentlePoseTransition =
             (state.currentMode == MODE_SLEEP) ||
             ((state.currentMode == MODE_STAND ||
               state.currentMode == MODE_TROT ||
               state.currentMode == MODE_WALK) &&
-             !state.gaitCurrentlyWalking);
+             !state.gaitCurrentlyWalking && !danceFootActive);
 
         float effectiveSpeed = gentlePoseTransition
                                    ? fminf(state.gait.servoSpeedDegPerSec, 140.0f)

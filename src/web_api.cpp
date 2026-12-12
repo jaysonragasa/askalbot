@@ -396,7 +396,7 @@ void WebApi::handlePose() {
     else if (server_.hasArg("swingEasing")) state_.gait.swingCurve = (server_.arg("swingEasing").toInt() != 0) ? 1 : 0;
     if (server_.hasArg("inputEase"))  state_.gait.inputEase = constrain(server_.arg("inputEase").toFloat(), 0.0f, 1.0f);
     if (server_.hasArg("stepH"))      state_.gait.walkStepHeight = constrain(server_.arg("stepH").toFloat(), 5.0f, 35.0f);
-    if (server_.hasArg("stride"))     state_.gait.walkStrideLength = constrain(server_.arg("stride").toFloat(), 5.0f, 50.0f);
+    if (server_.hasArg("stride"))     state_.gait.walkStrideLength = constrain(server_.arg("stride").toFloat(), 5.0f, 100.0f);
     if (server_.hasArg("creepOv"))    state_.gait.creepOverlapPct = constrain(server_.arg("creepOv").toFloat(), 0.0f, 100.0f);
     if (server_.hasArg("creepCust"))  state_.gait.creepCustomPhases = (server_.arg("creepCust").toInt() != 0);
     if (server_.hasArg("cp0"))        state_.gait.creepPhase[0] = constrain(server_.arg("cp0").toFloat(), 0.0f, 0.99f);

@@ -136,7 +136,10 @@ class RobotClient:
         self.cmd_sx = 0.0
         self.cmd_sy = 0.0
         self.cmd_sz = 0.0
+        self.cmd_yaw = 0.0
         self.cmd_lifts = (0.0, 0.0, 0.0, 0.0)
+        self.cmd_foot_x = (0.0, 0.0, 0.0, 0.0)
+        self.cmd_foot_y = (0.0, 0.0, 0.0, 0.0)
 
         self._last_sent_ctrl = None
         self._last_ctrl_time = 0.0
@@ -928,10 +931,16 @@ class RobotClient:
             self._last_mode_cmd_time = time.time()
             self._pending_mode = (mode_str, 1 if reset90 else 0)
 
-    def set_control(self, fwd, turn, strafe, pitch, roll, step, sx=0.0, sy=0.0, sz=0.0, lifts=None):
+    def set_control(self, fwd, turn, strafe, pitch, roll, step, sx=0.0, sy=0.0, sz=0.0, lifts=None, yaw=0.0, foot_x=None, foot_y=None):
         lv = (0.0, 0.0, 0.0, 0.0)
         if lifts is not None and len(lifts) >= 4:
             lv = tuple(round(max(0.0, min(65.0, float(lifts[i]))), 1) for i in range(4))
+        fxv = (0.0, 0.0, 0.0, 0.0)
+        if foot_x is not None and len(foot_x) >= 4:
+            fxv = tuple(round(max(-38.0, min(38.0, float(foot_x[i]))), 1) for i in range(4))
+        fyv = (0.0, 0.0, 0.0, 0.0)
+        if foot_y is not None and len(foot_y) >= 4:
+            fyv = tuple(round(max(-32.0, min(32.0, float(foot_y[i]))), 1) for i in range(4))
         with self.lock:
             self.cmd_fwd = round(float(fwd), 2)
             self.cmd_turn = round(float(turn), 2)
@@ -942,7 +951,10 @@ class RobotClient:
             self.cmd_sx = round(max(-35.0, min(35.0, float(sx))), 1)
             self.cmd_sy = round(max(-30.0, min(30.0, float(sy))), 1)
             self.cmd_sz = round(max(-30.0, min(40.0, float(sz))), 1)
+            self.cmd_yaw = round(max(-22.0, min(22.0, float(yaw))), 1)
             self.cmd_lifts = lv
+            self.cmd_foot_x = fxv
+            self.cmd_foot_y = fyv
 
     def queue_pose_update(self, save=False):
         with self.lock:
@@ -1431,6 +1443,9 @@ class RobotClient:
                     self.cmd_sy,
                     self.cmd_sz,
                     self.cmd_lifts,
+                    self.cmd_yaw,
+                    self.cmd_foot_x,
+                    self.cmd_foot_y,
                 )
 
             if count == 0 or not target:
@@ -1498,6 +1513,9 @@ class RobotClient:
                     or abs(ctrl_tuple[7]) > 0.05
                     or abs(ctrl_tuple[8]) > 0.05
                     or any(v > 0.1 for v in ctrl_tuple[9])
+                    or abs(ctrl_tuple[10]) > 0.1
+                    or any(abs(v) > 0.1 for v in ctrl_tuple[11])
+                    or any(abs(v) > 0.1 for v in ctrl_tuple[12])
                 )
                 any_active = any(abs(v) > 0.01 for v in ctrl_tuple[:5]) or ctrl_tuple[5] != 0 or has_dance_pose
                 if ctrl_tuple != self._last_sent_ctrl or (any_active and now - self._last_ctrl_time > 0.12):
@@ -1517,10 +1535,21 @@ class RobotClient:
                         pkt["sx"] = ctrl_tuple[6]
                         pkt["sy"] = ctrl_tuple[7]
                         pkt["sz"] = ctrl_tuple[8]
+                        pkt["yaw"] = ctrl_tuple[10]
                         pkt["l0"] = ctrl_tuple[9][0]
                         pkt["l1"] = ctrl_tuple[9][1]
                         pkt["l2"] = ctrl_tuple[9][2]
                         pkt["l3"] = ctrl_tuple[9][3]
+                        if any(abs(v) > 0.1 for v in ctrl_tuple[11]):
+                            pkt["fx0"] = ctrl_tuple[11][0]
+                            pkt["fx1"] = ctrl_tuple[11][1]
+                            pkt["fx2"] = ctrl_tuple[11][2]
+                            pkt["fx3"] = ctrl_tuple[11][3]
+                        if any(abs(v) > 0.1 for v in ctrl_tuple[12]):
+                            pkt["fy0"] = ctrl_tuple[12][0]
+                            pkt["fy1"] = ctrl_tuple[12][1]
+                            pkt["fy2"] = ctrl_tuple[12][2]
+                            pkt["fy3"] = ctrl_tuple[12][3]
                     self._send_udp_cmd(pkt, unicast_ips=ips)
                     self._last_sent_ctrl = ctrl_tuple
                     self._last_ctrl_time = now

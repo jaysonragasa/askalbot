@@ -280,11 +280,14 @@ struct ControlInput {
     volatile float joyRoll     = 0.0f;
     volatile bool  stepInPlace = false;
 
-    // Optional Live Dance / Pose Body Shifts & Individual Paw Lifts (mm)
+    // Optional Live Dance / Pose Body Shifts, Body Yaw & Individual Foot 3D Offsets (mm / deg)
     volatile float bodyShiftX        = 0.0f; // +X shifts torso forward
     volatile float bodyShiftY        = 0.0f; // +Y shifts torso left
     volatile float bodyShiftZ        = 0.0f; // +Z lowers torso (squat offset on initZ)
-    volatile float legLift[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR (mm)
+    volatile float bodyYawDeg        = 0.0f; // +Yaw twists torso CCW (head left, tail right)
+    volatile float legLift[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR vertical lift (mm)
+    volatile float footX[NUM_LEGS]   = {0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR fore/aft slide (+X fwd, mm)
+    volatile float footY[NUM_LEGS]   = {0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR lateral slide (+Y left, mm)
 
     // Low-pass smoothed runtime commands
     float smoothFwd    = 0.0f;
@@ -295,7 +298,10 @@ struct ControlInput {
     float smoothShiftX = 0.0f;
     float smoothShiftY = 0.0f;
     float smoothShiftZ = 0.0f;
-    float smoothLift[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float smoothYaw    = 0.0f;
+    float smoothLift[NUM_LEGS]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float smoothFootX[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float smoothFootY[NUM_LEGS] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 struct RobotTelemetry {
@@ -412,6 +418,7 @@ struct RobotState {
         input.bodyShiftX   = 0.0f;
         input.bodyShiftY   = 0.0f;
         input.bodyShiftZ   = 0.0f;
+        input.bodyYawDeg   = 0.0f;
         input.smoothFwd    = 0.0f;
         input.smoothTurn   = 0.0f;
         input.smoothStrafe = 0.0f;
@@ -420,9 +427,14 @@ struct RobotState {
         input.smoothShiftX = 0.0f;
         input.smoothShiftY = 0.0f;
         input.smoothShiftZ = 0.0f;
+        input.smoothYaw    = 0.0f;
         for (int i = 0; i < NUM_LEGS; i++) {
-            input.legLift[i]    = 0.0f;
-            input.smoothLift[i] = 0.0f;
+            input.legLift[i]     = 0.0f;
+            input.footX[i]       = 0.0f;
+            input.footY[i]       = 0.0f;
+            input.smoothLift[i]  = 0.0f;
+            input.smoothFootX[i] = 0.0f;
+            input.smoothFootY[i] = 0.0f;
         }
         input.stepInPlace  = false;
     }

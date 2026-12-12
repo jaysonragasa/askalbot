@@ -46,9 +46,14 @@ void GaitEngine::applyInputEasing(ControlInput &in, float inputEase) {
     in.smoothShiftX += (in.bodyShiftX - in.smoothShiftX) * easeAlpha;
     in.smoothShiftY += (in.bodyShiftY - in.smoothShiftY) * easeAlpha;
     in.smoothShiftZ += (in.bodyShiftZ - in.smoothShiftZ) * easeAlpha;
+    in.smoothYaw    += (in.bodyYawDeg - in.smoothYaw)    * easeAlpha;
     for (int i = 0; i < NUM_LEGS; i++) {
-        in.smoothLift[i] += (in.legLift[i] - in.smoothLift[i]) * easeAlpha;
-        if (fabsf(in.smoothLift[i]) < 0.05f && fabsf(in.legLift[i]) < 0.05f) in.smoothLift[i] = 0.0f;
+        in.smoothLift[i]  += (in.legLift[i] - in.smoothLift[i])  * easeAlpha;
+        in.smoothFootX[i] += (in.footX[i]   - in.smoothFootX[i]) * easeAlpha;
+        in.smoothFootY[i] += (in.footY[i]   - in.smoothFootY[i]) * easeAlpha;
+        if (fabsf(in.smoothLift[i])  < 0.05f && fabsf(in.legLift[i]) < 0.05f) in.smoothLift[i]  = 0.0f;
+        if (fabsf(in.smoothFootX[i]) < 0.05f && fabsf(in.footX[i])   < 0.05f) in.smoothFootX[i] = 0.0f;
+        if (fabsf(in.smoothFootY[i]) < 0.05f && fabsf(in.footY[i])   < 0.05f) in.smoothFootY[i] = 0.0f;
     }
 
     if (fabsf(in.smoothFwd)    < 0.005f && fabsf(in.joyFwd)    < 0.005f) in.smoothFwd    = 0.0f;
@@ -59,6 +64,7 @@ void GaitEngine::applyInputEasing(ControlInput &in, float inputEase) {
     if (fabsf(in.smoothShiftX) < 0.05f  && fabsf(in.bodyShiftX) < 0.05f) in.smoothShiftX = 0.0f;
     if (fabsf(in.smoothShiftY) < 0.05f  && fabsf(in.bodyShiftY) < 0.05f) in.smoothShiftY = 0.0f;
     if (fabsf(in.smoothShiftZ) < 0.05f  && fabsf(in.bodyShiftZ) < 0.05f) in.smoothShiftZ = 0.0f;
+    if (fabsf(in.smoothYaw)    < 0.05f  && fabsf(in.bodyYawDeg) < 0.05f) in.smoothYaw    = 0.0f;
 }
 
 void GaitEngine::update(RobotState &state, float dtSec) {
@@ -272,10 +278,21 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             // Track ANY user stick activity (Left throttle/turn/strafe, Right pitch/roll, Height shift, March)
             // and require 850ms of quiet settling after release so stopping or releasing sticks NEVER false-triggers Push React!
             bool userAttitudeActive = (fabsf(state.input.joyPitch) > 0.05f) || (fabsf(state.input.joyRoll) > 0.05f) ||
-                                      (fabsf(state.input.smoothPitch) > 0.05f) || (fabsf(state.input.smoothRoll) > 0.05f);
+                                      (fabsf(state.input.smoothPitch) > 0.05f) || (fabsf(state.input.smoothRoll) > 0.05f) ||
+                                      (fabsf(state.input.smoothYaw) > 0.4f) ||
+                                      (fabsf(state.input.smoothShiftX) > 0.5f) || (fabsf(state.input.smoothShiftY) > 0.5f);
+            bool userDanceFeetActive = false;
+            for (int k = 0; k < NUM_LEGS; k++) {
+                if (fabsf(state.input.smoothLift[k]) > 0.5f ||
+                    fabsf(state.input.smoothFootX[k]) > 0.5f ||
+                    fabsf(state.input.smoothFootY[k]) > 0.5f) {
+                    userDanceFeetActive = true;
+                    break;
+                }
+            }
             bool userHeightMoving   = (fabsf(state.input.smoothShiftZ - state.imu.prevSmoothShiftZ) > 0.15f);
             state.imu.prevSmoothShiftZ = state.input.smoothShiftZ;
-            bool userAnyInput = (userMoveMag > 0.05f) || state.input.stepInPlace || userAttitudeActive || userHeightMoving;
+            bool userAnyInput = (userMoveMag > 0.05f) || state.input.stepInPlace || userAttitudeActive || userDanceFeetActive || userHeightMoving;
             if (userAnyInput) {
                 state.imu.lastUserInputMs = nowMs;
             }
@@ -404,6 +421,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
 
     float pitchRad = degToRad(constrain(tgtPitchDeg + state.imu.balPitchDeg + dampPitchDeg + state.imu.shockPitchFilt, -22.0f, 22.0f));
     float rollRad  = degToRad(constrain(tgtRollDeg  + state.imu.balRollDeg  + dampRollDeg  + state.imu.shockRollFilt,  -22.0f, 22.0f));
+    float yawRad   = degToRad(constrain(state.input.smoothYaw, -22.0f, 22.0f));
 
     // Determine if a Locomotion Gait (WALK or TROT) is active
     float moveMag = sqrtf(effFwd * effFwd + effTurn * effTurn + effStrafe * effStrafe);
@@ -511,11 +529,16 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         float fyW = leftSign  * (halfW + state.pose.initY) - (state.input.smoothShiftY + state.imu.pushShiftY + state.imu.creepShiftY);
         float fzW = constrain(state.pose.initZ + state.input.smoothShiftZ + state.imu.pushShiftZ, -135.0f, -45.0f);
 
-        // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad)
+        // Inverse rotation: Rx(-rollRad) * Ry(+pitchRad) * Rz(-yawRad)
+        float cy = cosf(-yawRad), sy = sinf(-yawRad);
+        float x0 = fxW * cy - fyW * sy;
+        float y0 = fxW * sy + fyW * cy;
+        float z0 = fzW;
+
         float cp = cosf(pitchRad), sp = sinf(pitchRad);
-        float x1 =  fxW * cp + fzW * sp;
-        float y1 =  fyW;
-        float z1 = -fxW * sp + fzW * cp;
+        float x1 =  x0 * cp + z0 * sp;
+        float y1 =  y0;
+        float z1 = -x0 * sp + z0 * cp;
 
         float cr = cosf(-rollRad), sr = sinf(-rollRad);
         float x2 =  x1;
@@ -576,11 +599,19 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             legX += gaitX;
             legY += gaitY;
             legZ += gaitZ;
-        } else if (state.input.smoothLift[i] > 0.5f) {
-            // Live Dance / Paw Lift (FL/FR extend forward like waving hello; RL/RR tuck cleanly)
-            state.legInSwing[i] = true;
+        } else if (state.input.smoothLift[i] > 0.5f ||
+                   fabsf(state.input.smoothFootX[i]) > 0.25f ||
+                   fabsf(state.input.smoothFootY[i]) > 0.25f) {
+            // Live Dance / Spot Slide & Paw Lift (Per-Leg 3D Foot Offset + Skim Lift!)
+            bool hasExplicitXY = (fabsf(state.input.smoothFootX[i]) > 0.25f) || (fabsf(state.input.smoothFootY[i]) > 0.25f);
+            state.legInSwing[i] = (state.input.smoothLift[i] > 1.5f);
+            legX += state.input.smoothFootX[i];
+            legY += state.input.smoothFootY[i] * leftSign; // World +Y (Left) -> outward for Left legs, inward for Right legs
             legZ += state.input.smoothLift[i];
-            legX += isFront ? (state.input.smoothLift[i] * 0.55f) : (-state.input.smoothLift[i] * 0.35f);
+            // Classic paw wave auto-reach ONLY when lifting high with no explicit XY slide target
+            if (!hasExplicitXY && state.input.smoothLift[i] > 22.0f) {
+                legX += isFront ? (state.input.smoothLift[i] * 0.55f) : (-state.input.smoothLift[i] * 0.35f);
+            }
         } else {
             state.legInSwing[i] = false;
         }
