@@ -154,6 +154,8 @@ class RobotClient:
         self._pending_mode = None
         self._last_imu_poll = 0.0
         self._imu_poll_busy = False
+        self._config_synced_id = ""
+        self._last_config_sync_attempt = 0.0
         self._running = True
 
         # Dedicated UDP broadcast sender socket for <2ms fleet/swarm commands
@@ -363,34 +365,44 @@ class RobotClient:
                     "last_seen": time.time(),
                 }
                 need_config_sync = None
+                now_t = time.time()
                 with self.lock:
                     self.discovered_robots[rid] = info
                     # Automatically adopt any robot already persistently bound to this controller!
                     if b_to == self.controller_id:
                         self.bound = True
                         self.connected = True
-                        self.last_heartbeat_ok_time = time.time()
+                        self.last_heartbeat_ok_time = now_t
                         if not self.control_target:
                             self.control_target = rid
                             self.robot_id = rid
                             self.robot_ip = rip
-                            need_config_sync = rip
                         elif self.control_target == rid:
                             self.robot_ip = rip
                             self.armed = info["armed"]
                             self.disarming = info["disarming"]
-                            if (time.time() - self._last_mode_cmd_time) > 1.2:
+                            if (now_t - self._last_mode_cmd_time) > 1.2:
                                 self.mode = info["mode"]
                         elif self.control_target == "ALL":
                             # Reflect aggregate armed state in ALL mode
                             bound_online = [
                                 r for r in self.discovered_robots.values()
-                                if r["boundTo"] == self.controller_id and (time.time() - r["last_seen"] <= 7.0)
+                                if r["boundTo"] == self.controller_id and (now_t - r["last_seen"] <= 7.0)
                             ]
                             self.armed = any(r["armed"] for r in bound_online)
                             self.disarming = any(r["disarming"] for r in bound_online)
                             if self.robot_id == rid:
                                 self.mode = info["mode"]
+
+                        # Always fetch full /api/config whenever a robot powers on (even if control_target was cached or ALL!)
+                        # Retries every 1.5s if the robot's HTTP server wasn't ready on its very first boot beacon.
+                        wants_sync = (
+                            (self.control_target == rid and self._config_synced_id != rid)
+                            or (self.control_target == "ALL" and not self._config_synced_id)
+                        )
+                        if wants_sync and (now_t - self._last_config_sync_attempt) >= 1.5:
+                            self._last_config_sync_attempt = now_t
+                            need_config_sync = rip
                 if need_config_sync:
                     threading.Thread(
                         target=self._sync_single_config, args=(need_config_sync,), daemon=True
@@ -406,7 +418,7 @@ class RobotClient:
             pass
 
     def _sync_single_config(self, ip):
-        res = self.probe_candidate(ip, timeout=0.65)
+        res = self.probe_candidate(ip, timeout=1.0)
         if res:
             self._apply_config_from_robot(res[0], res[1], res[2])
 
@@ -754,6 +766,8 @@ class RobotClient:
             self.robot_ip = ip
             if "id" in data:
                 self.robot_id = str(data["id"]).upper()
+            if self.robot_id:
+                self._config_synced_id = self.robot_id
             if "name" in data:
                 self.robot_name = str(data["name"])
             self.bound_to = str(data.get("boundTo", ""))
@@ -1455,12 +1469,28 @@ class RobotClient:
                         self.armed = False
                         self.disarming = False
                         self.mode = "DISARMED"
+                        self._config_synced_id = ""
                         self.status_msg = "All robots offline — Waiting for beacons..."
                 # Auto-probe every 2.5s while searching (catches AP clients joining ASKAL-CTRL!)
                 if (now - self._last_ping_time) >= 2.5:
                     self._last_ping_time = now
                     self.send_discovery_probe()
                 continue
+
+            # Ensure full /api/config (calib offsets, leg pose, 4-bar, IMU, screen) is loaded
+            # whenever any bound robot comes online after the controller started!
+            with self.lock:
+                sync_needed = (
+                    (target != "ALL" and self._config_synced_id != target)
+                    or (target == "ALL" and not self._config_synced_id)
+                )
+                sync_ip = ips[0] if (sync_needed and ips and (now - self._last_config_sync_attempt) >= 1.5) else None
+                if sync_ip:
+                    self._last_config_sync_attempt = now
+            if sync_ip:
+                threading.Thread(
+                    target=self._sync_single_config, args=(sync_ip,), daemon=True
+                ).start()
 
             did_io = False
 
