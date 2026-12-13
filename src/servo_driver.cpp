@@ -104,6 +104,20 @@ void ServoDriver::stepWithSpeedLimit(RobotState &state, float dtSec, unsigned lo
                                                           : state.gait.servoSpeedDegPerSec);
         float maxStepDeg = effectiveSpeed * dtSec;
 
+        // Direct unthrottled air-snap for fast 9g servos when Arch >= 750 deg/s (zero software slew lag in air!)
+        bool directAirSnap = (!gentlePoseTransition && state.legInSwing[i] && state.gait.swingSpeedDegPerSec >= 750.0f);
+
+        // Coordinated per-leg slew limiting: scale all 3 joints proportionally so Femur and Tibia
+        // arrive in lockstep instead of Tibia lagging behind and flattening the 4-bar foot arch!
+        float maxLegDiff = 0.0f;
+        for (int j = 0; j < NUM_JOINTS; j++) {
+            float ad = fabsf(state.servoRuntime[i][j].targetAngle - state.servoRuntime[i][j].currentAngle);
+            if (ad > maxLegDiff) maxLegDiff = ad;
+        }
+        float legScale = (!directAirSnap && maxLegDiff > maxStepDeg && maxLegDiff > 0.15f)
+                             ? (maxStepDeg / maxLegDiff)
+                             : 1.0f;
+
         for (int j = 0; j < NUM_JOINTS; j++) {
             ServoRuntime &sr = state.servoRuntime[i][j];
             float diff = sr.targetAngle - sr.currentAngle;
@@ -112,10 +126,8 @@ void ServoDriver::stepWithSpeedLimit(RobotState &state, float dtSec, unsigned lo
                 sr.currentAngle = sr.targetAngle;
                 sr.moving = false;
             } else {
-                if (diff > maxStepDeg) {
-                    sr.currentAngle += maxStepDeg;
-                } else if (diff < -maxStepDeg) {
-                    sr.currentAngle -= maxStepDeg;
+                if (legScale < 1.0f) {
+                    sr.currentAngle += diff * legScale;
                 } else {
                     sr.currentAngle = sr.targetAngle;
                 }

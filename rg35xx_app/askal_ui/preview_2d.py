@@ -65,6 +65,36 @@ def solve_4bar_2d(p, foot_x_plane, foot_y_plane):
     return kx, ky, fx, fy, cx, cy, hx, hy, (leg_ok and rod_ok)
 
 
+def estimate_swing_req_dps(p, ix, iy, iz, stride_l, step_h, swing_curve, air_s):
+    """Estimate average required Femur/Tibia angular speed (deg/s) during the air swing."""
+    coxa = p.get("coxa", 26.53)
+    s2x = p.get("s2x", 20.0)
+    s2y = p.get("s2y", 20.0)
+    air_s = max(0.08, float(air_s))
+    prev_f = None
+    prev_t = None
+    tot_f = 0.0
+    tot_t = 0.0
+    half_s = 0.5 * stride_l
+    for k in range(9):
+        s = k / 8.0
+        s_h, z_a = eval_swing_curve(swing_curve, s)
+        x = ix - half_s + stride_l * s_h
+        z = iz + step_h * z_a
+        l_yz = math.hypot(iy, z)
+        l_p = math.sqrt(max(1.0, l_yz * l_yz - coxa * coxa))
+        kx, ky, _, _, _, _, hx, hy, _ = solve_4bar_2d(p, -x, -l_p)
+        f_deg = math.degrees(math.atan2(ky, kx))
+        t_deg = math.degrees(math.atan2(hy - s2y, hx - s2x))
+        if prev_f is not None:
+            df = abs((f_deg - prev_f + 180.0) % 360.0 - 180.0)
+            dt_ = abs((t_deg - prev_t + 180.0) % 360.0 - 180.0)
+            tot_f += df
+            tot_t += dt_
+        prev_f, prev_t = f_deg, t_deg
+    return max(tot_f, tot_t) / air_s
+
+
 def _eval_leg_gait_offset(leg_phase, swing_duty, stride_l, step_h, swing_curve):
     """Evaluate (dx_body, dz_body, in_swing) matching GaitEngine::update."""
     half_s = 0.5 * stride_l

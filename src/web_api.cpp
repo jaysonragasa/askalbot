@@ -391,7 +391,7 @@ void WebApi::handlePose() {
     if (server_.hasArg("speed"))      state_.gait.servoSpeedDegPerSec = constrain(server_.arg("speed").toFloat(), 40.0f, 800.0f);
     if (server_.hasArg("swingSpeed")) state_.gait.swingSpeedDegPerSec = constrain(server_.arg("swingSpeed").toFloat(), 60.0f, 800.0f);
     if (server_.hasArg("swingDuty"))  state_.gait.trotSwingDuty = constrain(server_.arg("swingDuty").toFloat(), 0.20f, 0.50f);
-    if (server_.hasArg("swingTimeMs")) state_.gait.swingTimeMs = constrain(server_.arg("swingTimeMs").toFloat(), 80.0f, 450.0f);
+    if (server_.hasArg("swingTimeMs")) state_.gait.swingTimeMs = constrain(server_.arg("swingTimeMs").toFloat(), 95.0f, 450.0f);
     if (server_.hasArg("swingCurve")) state_.gait.swingCurve = constrain(server_.arg("swingCurve").toInt(), 0, 4);
     else if (server_.hasArg("swingEasing")) state_.gait.swingCurve = (server_.arg("swingEasing").toInt() != 0) ? 1 : 0;
     if (server_.hasArg("inputEase"))  state_.gait.inputEase = constrain(server_.arg("inputEase").toFloat(), 0.0f, 1.0f);

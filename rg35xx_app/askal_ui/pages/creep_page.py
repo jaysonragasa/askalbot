@@ -94,7 +94,11 @@ class CreepPage(BasePage):
 
         speed_factor = max(0.25, min(2.5, stance_spd / 300.0))
         cycle_hz = 0.95 * speed_factor
-        eff_duty = max(0.06, min(0.34, (air_ms / 1000.0) * cycle_hz))
+        air_s = max(0.095, min(0.45, air_ms / 1000.0))
+        max_cycle = 0.34 / air_s
+        if cycle_hz > max_cycle:
+            cycle_hz = max_cycle
+        eff_duty = max(0.14, min(0.34, air_s * cycle_hz))
 
         time_mult = 0.30 if self.slow_mo else 1.0
         self._anim_phase = (self._anim_phase + cycle_hz * dt * time_mult) % 1.0

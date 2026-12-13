@@ -87,8 +87,14 @@ void OledDisplay::renderTelemetryFrame(const RobotState &state) {
     display_.setCursor(0, 13);
     display_.printf("IP:%s", state.telemetry.activeIpStr.c_str());
 
+    bool saveBlinking = (state.screen.saveBlinkStartMs != 0) &&
+                        ((long)(nowMs - state.screen.saveBlinkStartMs) >= 0) &&
+                        ((nowMs - state.screen.saveBlinkStartMs) < 660UL);
+
     display_.setCursor(0, 24);
-    if (identifying) {
+    if (saveBlinking) {
+        display_.print(F(">> SAVED TO FLASH <<"));
+    } else if (identifying) {
         display_.print(F(">> IDENTIFY BLINK <<"));
     } else if (!state.armed) {
         display_.print(F("PWM:OFF  Hold CSC ARM"));
@@ -262,8 +268,27 @@ void OledDisplay::renderActivePage(const RobotState &state) {
     bool identifying = (state.binding.identifyUntilMs != 0) &&
                        ((long)(state.binding.identifyUntilMs - nowMs) > 0);
 
+    bool saveBlinking = false;
+    bool saveInvertOn = false;
+    if (state.screen.saveBlinkStartMs != 0) {
+        unsigned long elapsed = nowMs - state.screen.saveBlinkStartMs;
+        if (elapsed < 660UL) {
+            saveBlinking = true;
+            // Exact 3 crisp blinks: 3x (110ms inverted + 110ms normal) = 660ms
+            saveInvertOn = (((elapsed / 110UL) % 2UL) == 0UL);
+        } else {
+            state.screen.saveBlinkStartMs = 0;
+        }
+    }
+
     display_.setRotation(state.screen.flip ? 2 : 0);
-    display_.invertDisplay(identifying ? (((nowMs / 150) % 2) == 0) : false);
+    if (saveBlinking) {
+        display_.invertDisplay(saveInvertOn);
+    } else if (identifying) {
+        display_.invertDisplay(((nowMs / 150) % 2) == 0);
+    } else {
+        display_.invertDisplay(false);
+    }
 
     if (state.screen.page == OLED_PAGE_EYE) {
         renderEyeFrame(state);
@@ -285,10 +310,12 @@ void OledDisplay::taskLoop() {
                 imu_->poll(*state_);
             }
 
-            // 2. Render & flush OLED at 25 FPS (Eye page) or ~6.6 Hz (Status page)
+            // 2. Render & flush OLED at 25 FPS (Eye page or active Save Blink) or ~6.6 Hz (Status page)
             unsigned long nowMs = millis();
             bool isEye = (state_->screen.page == OLED_PAGE_EYE);
-            unsigned long oledPeriodMs = isEye ? 40 : 150;
+            bool saveBlinking = (state_->screen.saveBlinkStartMs != 0) &&
+                                ((nowMs - state_->screen.saveBlinkStartMs) < 700UL);
+            unsigned long oledPeriodMs = (isEye || saveBlinking) ? 40 : 150;
 
             if (connected_ && (nowMs - lastOledMs >= oledPeriodMs)) {
                 lastOledMs = nowMs;

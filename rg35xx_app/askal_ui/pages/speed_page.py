@@ -4,7 +4,7 @@ import time
 
 from .base import BasePage
 from ..constants import SCREEN_W
-from ..preview_2d import draw_side_dog_animation, draw_gait_timeline
+from ..preview_2d import draw_side_dog_animation, draw_gait_timeline, estimate_swing_req_dps
 
 
 class SpeedPage(BasePage):
@@ -58,7 +58,14 @@ class SpeedPage(BasePage):
 
         speed_factor = max(0.25, min(2.5, stance_spd / 300.0))
         cycle_hz = 1.30 * speed_factor
-        eff_duty = max(0.06, min(max_duty, (air_ms / 1000.0) * cycle_hz))
+        air_s = max(0.095, min(0.45, air_ms / 1000.0))
+        # Match firmware: never let fast Push speed crush AirT below configured lift time!
+        max_cycle = max_duty / air_s
+        if cycle_hz > max_cycle:
+            cycle_hz = max_cycle
+        eff_duty = max(0.14, min(max_duty, air_s * cycle_hz))
+        eff_air_ms = (eff_duty / max(0.05, cycle_hz)) * 1000.0
+        req_dps = estimate_swing_req_dps(p, ix, iy, iz, sl, sh, curve, eff_air_ms / 1000.0)
 
         self._anim_phase = (self._anim_phase + cycle_hz * dt) % 1.0
         self._ground_scroll += sl * cycle_hz * 1.25 * dt
@@ -80,16 +87,22 @@ class SpeedPage(BasePage):
             highlight_swing=True,
             show_arch=True,
         )
+        if req_dps <= 550.0:
+            req_txt, req_col = f"9G ARCH OK (Need ~{req_dps:.0f} d/s)", (0, 230, 118)
+        elif req_dps <= 720.0:
+            req_txt, req_col = f"9G FAST (Need ~{req_dps:.0f} d/s)", (255, 196, 0)
+        else:
+            req_txt, req_col = f"TOO FAST FOR 9G! (~{req_dps:.0f} d/s)", (255, 82, 82)
         gfx.render_text(
-            "Cyan:Push(Stance)   Pink/Gold:Air(Swing)",
-            vx + vw // 2, top_y + top_h - 9, gfx.font_small, 185, 202, 228, align="center_both",
+            req_txt,
+            vx + vw // 2, top_y + top_h - 9, gfx.font_small, req_col[0], req_col[1], req_col[2], align="center_both",
         )
 
         draw_gait_timeline(
             gfx, vx, top_y + top_h + 6, vw, 400 - (top_y + top_h + 6),
             gait_phase=self._anim_phase,
             swing_duty=eff_duty,
-            air_ms=air_ms,
+            air_ms=eff_air_ms,
             cycle_hz=cycle_hz,
             stance_spd=stance_spd,
             swing_spd=swing_spd,
@@ -102,7 +115,7 @@ class SpeedPage(BasePage):
         sliders = [
             ("Push", stance_spd, 60.0, 800.0, "{:.0f}d/s", (0, 229, 255), app.robot.set_servo_speed),
             ("Arch", swing_spd, 60.0, 800.0, "{:.0f}d/s", (255, 171, 0), app.robot.set_swing_speed),
-            ("AirT", air_ms, 80.0, 450.0, "{:.0f}ms", (236, 72, 153), app.robot.set_swing_time_ms),
+            ("AirT", max(95.0, air_ms), 95.0, 450.0, "{:.0f}ms", (236, 72, 153), app.robot.set_swing_time_ms),
             ("Max%", max_duty * 100.0, 20.0, 50.0, "{:.0f}%", (0, 230, 118), lambda v: app.robot.set_swing_duty(v / 100.0)),
         ]
 
@@ -120,10 +133,10 @@ class SpeedPage(BasePage):
             )
 
         presets = [
-            ("Safe 180/300", 180.0, 300.0, 260.0, 0.35, (120, 144, 156)),
-            ("MG996R 300/450", 300.0, 450.0, 200.0, 0.35, (0, 229, 255)),
-            ("Fast 350/520", 350.0, 520.0, 170.0, 0.32, (0, 230, 118)),
-            ("MG90S 550/750", 550.0, 750.0, 130.0, 0.30, (255, 171, 0)),
+            ("9g Gentle", 240.0, 800.0, 160.0, 0.36, (120, 144, 156)),
+            ("9g Crisp", 320.0, 800.0, 135.0, 0.34, (0, 229, 255)),
+            ("9g Fast", 400.0, 800.0, 115.0, 0.32, (0, 230, 118)),
+            ("9g Sprint", 480.0, 800.0, 100.0, 0.30, (255, 171, 0)),
         ]
         pw = (rw - 8) // 2
         py0 = top_y + 172
