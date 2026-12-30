@@ -1192,7 +1192,7 @@ class RobotClient:
 
     def set_swing_time_ms(self, new_ms):
         with self.lock:
-            self.swing_time_ms = round(max(95.0, min(450.0, round(new_ms / 5.0) * 5.0)), 0)
+            self.swing_time_ms = round(max(80.0, min(450.0, round(new_ms / 5.0) * 5.0)), 0)
         self.queue_pose_update(save=False)
 
     def set_input_ease(self, new_ease):
