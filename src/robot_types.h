@@ -56,6 +56,7 @@ struct ScreenConfig {
     volatile int  eyeHeight  = 32;               // 12..52 px
     volatile int  eyeRadius  = 8;                // 0..20 px (corner radius)
     volatile int  eyeSpacing = 16;               // 4..44 px (gap between left & right eyes)
+    mutable volatile unsigned long saveBlinkStartMs = 0; // Triggers 3x non-blocking OLED blink on NVS save
 };
 
 // MPU6050 IMU Attitude, Auto-Balance & Push Recovery State
@@ -367,6 +368,10 @@ struct RobotState {
     bool         legInSwing[NUM_LEGS] = {false, false, false, false};
     bool         gaitCurrentlyWalking = false;
     float        gaitPhase            = 0.0f;
+    float        gaitBlend            = 0.0f; // Smooth 0..1 locomotion envelope (eliminates stop-jerk!)
+    float        lastGaitX[NUM_LEGS]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float        lastGaitY[NUM_LEGS]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float        lastGaitZ[NUM_LEGS]  = {0.0f, 0.0f, 0.0f, 0.0f};
     bool         forceServoRefresh    = true;
 
     // Controller Heartbeat & Dead-Man's Switch Watchdog

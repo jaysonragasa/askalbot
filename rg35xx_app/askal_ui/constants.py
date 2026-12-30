@@ -33,29 +33,40 @@ BTN_MAP = {
 }
 
 CURVE_NAMES = [
-    "0: LINEAR (Off)",
+    "0: LINEAR (Sine Z)",
     "1: SMOOTHSTEP",
-    "2: SINE IN-OUT",
-    "3: QUINTIC (Snap)",
-    "4: CYCLOID (Spot)",
+    "2: HALF-CIRCLE",
+    "3: 9G SNAP-ARCH",
+    "4: HIGH-ARCH (Spot)",
 ]
 
 
 def eval_swing_curve(curve, s):
     """Evaluate normalized swing progress s in [0..1] into (s_horiz, z_arch)."""
+    sin_pi = max(0.0, math.sin(s * math.pi))
     sx = s
-    sz = math.sin(s * math.pi)
+    sz = sin_pi
     if curve == 1:
         sx = s * s * (3.0 - 2.0 * s)
-        sz = sz * sz
+        sz = sin_pi
     elif curve == 2:
         sx = 0.5 - 0.5 * math.cos(s * math.pi)
-        sz = max(0.0, sz) ** 1.5
+        sz = sin_pi
     elif curve == 3:
-        sx = s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
-        sz = sz * sz * sz
+        if s < 0.15:
+            sx = 0.0
+        elif s > 0.85:
+            sx = 1.0
+        else:
+            sx = (s - 0.15) / 0.70
+        if s < 0.18:
+            sz = s / 0.18
+        elif s < 0.62:
+            sz = 1.0
+        else:
+            sz = max(0.0, (1.0 - s) / 0.38)
     elif curve == 4:
         t = 2.0 * math.pi * s
         sx = s - math.sin(t) / (2.0 * math.pi)
-        sz = 0.5 * (1.0 - math.cos(t))
+        sz = math.sqrt(sin_pi)
     return sx, sz

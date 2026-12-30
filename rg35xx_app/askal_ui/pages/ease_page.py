@@ -145,7 +145,7 @@ class EasePage(BasePage):
         b2 = (255, 214, 0) if self.focus_idx == 6 else (42, 54, 82)
         gfx.draw_rect(rx, sy2, rw, 38, b2[0], b2[1], b2[2], thickness=(2 if self.focus_idx == 6 else 1))
         gfx.draw_compact_slider(
-            rx + 10, sy2 + 9, rw - 20, 20, "Air", air_ms, 80.0, 450.0, "{:.0f}ms",
+            rx + 10, sy2 + 9, rw - 20, 20, "Air", max(95.0, air_ms), 95.0, 450.0, "{:.0f}ms",
             focused=(self.focus_idx == 6), accent=(236, 72, 153),
             on_change=app.robot.set_swing_time_ms,
             label_w=36, val_w=44,

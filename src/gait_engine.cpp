@@ -13,34 +13,48 @@ constexpr float TROT_PHASE_OFFSET[NUM_LEGS] = {0.00f, 0.50f, 0.50f, 0.00f};
 } // namespace
 
 void GaitEngine::evalSwingCurve(int curveIdx, float s, float &sHoriz, float &zArch) {
+    float sinPi = fmaxf(0.0f, sinf(s * (float)M_PI));
     sHoriz = s;
-    zArch  = sinf(s * (float)M_PI);
+    zArch  = sinPi;
 
     if (curveIdx == 1) {
-        // Smoothstep (Zero velocity at lift-off & touchdown)
+        // Smoothstep X + full half-circle Z arch (smooth start/stop without squashing lift)
         sHoriz = s * s * (3.0f - 2.0f * s);
-        zArch  = zArch * zArch;
+        zArch  = sinPi;
     } else if (curveIdx == 2) {
-        // Sine Ease-In-Out
+        // True Half-Circle / Semi-Ellipse (exact x=-cos(pi*s), z=sin(pi*s))
         sHoriz = 0.5f - 0.5f * cosf(s * (float)M_PI);
-        zArch  = powf(fmaxf(0.0f, zArch), 1.5f);
+        zArch  = sinPi;
     } else if (curveIdx == 3) {
-        // Quintic (Ultra-soft landing + rapid mid-air snap)
-        sHoriz = s * s * s * (s * (s * 6.0f - 15.0f) + 10.0f);
-        zArch  = zArch * zArch * zArch;
+        // 9g Lead-Compensated Snap-Arch: shoots to 100% Z immediately (0..18%), holds high (18..62%),
+        // then drops early (62..100%) to cancel physical 9g servo phase lag!
+        if (s < 0.15f)      sHoriz = 0.0f;
+        else if (s > 0.85f) sHoriz = 1.0f;
+        else                sHoriz = (s - 0.15f) / 0.70f;
+
+        if (s < 0.18f)      zArch = s / 0.18f;
+        else if (s < 0.62f) zArch = 1.0f;
+        else                zArch = fmaxf(0.0f, (1.0f - s) / 0.38f);
     } else if (curveIdx == 4) {
-        // Cycloid (Classic Spot / MIT Cheetah foot trajectory)
+        // Cycloid X + Lift-First High-Clearance Arch (gives physical servos max peak time!)
         float twoPiS = 2.0f * (float)M_PI * s;
         sHoriz = s - sinf(twoPiS) / (2.0f * (float)M_PI);
-        zArch  = 0.5f * (1.0f - cosf(twoPiS));
+        zArch  = sqrtf(sinPi);
     }
 }
 
 void GaitEngine::applyInputEasing(ControlInput &in, float inputEase) {
     float easeAlpha = 1.0f - constrain(inputEase, 0.0f, 1.0f) * 0.88f;
-    in.smoothFwd    += (in.joyFwd     - in.smoothFwd)    * easeAlpha;
-    in.smoothTurn   += (in.joyTurn    - in.smoothTurn)   * easeAlpha;
-    in.smoothStrafe += (in.joyStrafe  - in.smoothStrafe) * easeAlpha;
+    // Crisp stop deceleration when locomotion stick returns to center so the dog never takes
+    // an unwanted phantom half-step after you let go (while preserving smooth acceleration & tilt!).
+    float stopAlpha = fmaxf(easeAlpha, 0.34f);
+    float fwdAlpha    = (fabsf(in.joyFwd)    < 0.02f) ? stopAlpha : easeAlpha;
+    float turnAlpha   = (fabsf(in.joyTurn)   < 0.02f) ? stopAlpha : easeAlpha;
+    float strafeAlpha = (fabsf(in.joyStrafe) < 0.02f) ? stopAlpha : easeAlpha;
+
+    in.smoothFwd    += (in.joyFwd     - in.smoothFwd)    * fwdAlpha;
+    in.smoothTurn   += (in.joyTurn    - in.smoothTurn)   * turnAlpha;
+    in.smoothStrafe += (in.joyStrafe  - in.smoothStrafe) * strafeAlpha;
     in.smoothPitch  += (in.joyPitch   - in.smoothPitch)  * easeAlpha;
     in.smoothRoll   += (in.joyRoll    - in.smoothRoll)   * easeAlpha;
     in.smoothShiftX += (in.bodyShiftX - in.smoothShiftX) * easeAlpha;
@@ -71,6 +85,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 0. Disarmed Mode (PWM OFF — legs stay completely limp/relaxed on boot & after disarm)
     if (!state.armed || state.currentMode == MODE_DISARMED) {
         state.gaitCurrentlyWalking = false;
+        state.gaitBlend            = 0.0f;
         state.imu.balPitchDeg = 0.0f;
         state.imu.balRollDeg  = 0.0f;
         state.imu.pushShiftX  = 0.0f;
@@ -78,6 +93,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
             state.legInSwing[i] = false;
+            state.lastGaitX[i] = state.lastGaitY[i] = state.lastGaitZ[i] = 0.0f;
         }
         return;
     }
@@ -85,12 +101,14 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 1. Calibration Mode (Each servo follows its individual 0..180 deg test slider)
     if (state.currentMode == MODE_CALIB) {
         state.gaitCurrentlyWalking = false;
+        state.gaitBlend            = 0.0f;
         state.imu.balPitchDeg = 0.0f;
         state.imu.balRollDeg  = 0.0f;
         state.imu.pushShiftX  = 0.0f;
         state.imu.pushShiftY  = 0.0f;
         state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
+            state.lastGaitX[i] = state.lastGaitY[i] = state.lastGaitZ[i] = 0.0f;
             for (int j = 0; j < NUM_JOINTS; j++) {
                 state.servoRuntime[i][j].targetAngle = state.calibAngle[i][j];
             }
@@ -101,6 +119,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     // 2. Sleep Pose Mode (Direct safe servo parking angles — respects offset & invert)
     if (state.currentMode == MODE_SLEEP) {
         state.gaitCurrentlyWalking = false;
+        state.gaitBlend            = 0.0f;
         state.imu.balPitchDeg = 0.0f;
         state.imu.balRollDeg  = 0.0f;
         state.imu.pushShiftX  = 0.0f;
@@ -108,6 +127,7 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         state.imu.recoveryUntilMs = 0;
         for (int i = 0; i < NUM_LEGS; i++) {
             state.legInSwing[i] = false;
+            state.lastGaitX[i] = state.lastGaitY[i] = state.lastGaitZ[i] = 0.0f;
             state.servoRuntime[i][0].targetAngle = state.pose.sleepCoxaDeg;
             state.servoRuntime[i][1].targetAngle = state.pose.sleepFemurDeg;
             state.servoRuntime[i][2].targetAngle = state.pose.sleepTibiaDeg;
@@ -285,18 +305,22 @@ void GaitEngine::update(RobotState &state, float dtSec) {
             for (int k = 0; k < NUM_LEGS; k++) {
                 if (fabsf(state.input.smoothLift[k]) > 0.5f ||
                     fabsf(state.input.smoothFootX[k]) > 0.5f ||
-                    fabsf(state.input.smoothFootY[k]) > 0.5f) {
+                    fabsf(state.input.smoothFootY[k]) > 0.5f ||
+                    fabsf(state.lastGaitX[k]) > 0.2f ||
+                    fabsf(state.lastGaitY[k]) > 0.2f ||
+                    fabsf(state.lastGaitZ[k]) > 0.2f) {
                     userDanceFeetActive = true;
                     break;
                 }
             }
             bool userHeightMoving   = (fabsf(state.input.smoothShiftZ - state.imu.prevSmoothShiftZ) > 0.15f);
             state.imu.prevSmoothShiftZ = state.input.smoothShiftZ;
-            bool userAnyInput = (userMoveMag > 0.05f) || state.input.stepInPlace || userAttitudeActive || userDanceFeetActive || userHeightMoving;
+            bool userAnyInput = (userMoveMag > 0.04f) || (state.gaitBlend > 0.02f) ||
+                                state.input.stepInPlace || userAttitudeActive || userDanceFeetActive || userHeightMoving;
             if (userAnyInput) {
                 state.imu.lastUserInputMs = nowMs;
             }
-            bool settledAfterInput = !userAnyInput && ((long)(nowMs - state.imu.lastUserInputMs) > 850L);
+            bool settledAfterInput = !userAnyInput && ((long)(nowMs - state.imu.lastUserInputMs) > 1050L);
 
             // Push Reaction ("Counter the Push" COG Brace + Flat-Slide Counter-Step — settled STAND only!)
             if (state.imu.pushRecoveryEnabled && settledAfterInput && state.imu.autoTuneStage == 0) {
@@ -430,8 +454,30 @@ void GaitEngine::update(RobotState &state, float dtSec) {
     bool gaitAllowed = (state.currentMode == MODE_TROT ||
                         state.currentMode == MODE_WALK ||
                         state.currentMode == MODE_STAND);
-    bool walkingActive = gaitAllowed && !state.imu.tippedOver &&
-                         ((moveMag > 0.08f) || state.input.stepInPlace || recoveryStepping);
+    // Require raw stick OR active march/recovery to keep stepping; once sticks are released to 0,
+    // NEVER fire a new step — immediately enter smooth per-leg soft-landing settle!
+    float rawStickMag = sqrtf(state.input.joyFwd * state.input.joyFwd +
+                              state.input.joyTurn * state.input.joyTurn +
+                              state.input.joyStrafe * state.input.joyStrafe);
+    bool wantsWalk = gaitAllowed && !state.imu.tippedOver &&
+                     ((rawStickMag > 0.06f && moveMag > 0.04f) || state.input.stepInPlace || recoveryStepping);
+
+    bool anyGaitResidual = false;
+    for (int k = 0; k < NUM_LEGS; k++) {
+        if (fabsf(state.lastGaitX[k]) > 0.15f ||
+            fabsf(state.lastGaitY[k]) > 0.15f ||
+            fabsf(state.lastGaitZ[k]) > 0.15f) {
+            anyGaitResidual = true;
+            break;
+        }
+    }
+
+    if (wantsWalk) {
+        state.gaitBlend = fminf(1.0f, state.gaitBlend + 10.0f * dtSec);
+    } else {
+        state.gaitBlend = 0.0f;
+    }
+    bool walkingActive = wantsWalk;
     state.gaitCurrentlyWalking = walkingActive;
 
     // Select TROT (2-beat diagonal) vs WALK (4-beat crawl); recovery steps always use nimble TROT!
@@ -457,14 +503,19 @@ void GaitEngine::update(RobotState &state, float dtSec) {
                                    : 1.0f;
         float cycleHz = baseCycleHz * speedFactor * cmdFactor * terrainCadence;
 
-        float swingTimeSec = constrain(state.gait.swingTimeMs, 80.0f, 450.0f) / 1000.0f;
-        swingDuty = constrain(swingTimeSec * cycleHz, 0.06f, maxSwingDuty);
+        float swingTimeSec = constrain(state.gait.swingTimeMs, 95.0f, 450.0f) / 1000.0f;
+        // Never let fast Push speed or low MaxDuty silently crush AirT below the configured lift window!
+        float maxCycleForAir = maxSwingDuty / swingTimeSec;
+        if (cycleHz > maxCycleForAir) {
+            cycleHz = maxCycleForAir;
+        }
+        swingDuty = constrain(swingTimeSec * cycleHz, 0.14f, maxSwingDuty);
 
         state.gaitPhase += cycleHz * dtSec;
         if (state.gaitPhase >= 1.0f) {
             state.gaitPhase -= floorf(state.gaitPhase);
         }
-    } else {
+    } else if (!anyGaitResidual) {
         state.gaitPhase = 0.0f;
     }
 
@@ -550,34 +601,38 @@ void GaitEngine::update(RobotState &state, float dtSec) {
         float legY = (y2 - leftSign * halfW) * leftSign;
         float legZ = z2;
 
-        // Apply Walk / Trot Gait Trajectory (Car-Turn Radius + Lateral Strafe)
+        // Apply Walk / Trot Gait Trajectory (Smooth Car-Turn Blend + Lateral Strafe + Soft Stop Taper)
         if (walkingActive) {
             float fwdCmd    = effFwd;
             float turnCmd   = effTurn;
             float strafeCmd = effStrafe;
 
-            float sideStrideScale = 0.0f;
-            if (fabsf(fwdCmd) > 0.12f) {
-                float absTurn = constrain(fabsf(turnCmd), 0.0f, 1.0f);
-                bool isInnerLeg = (turnCmd > 0.0f && !isLeft) || (turnCmd < 0.0f && isLeft);
-                sideStrideScale = isInnerLeg ? (fwdCmd * (1.0f - absTurn)) : fwdCmd;
-            } else {
-                sideStrideScale = isLeft ? (turnCmd * 0.75f) : (-turnCmd * 0.75f);
-            }
-            sideStrideScale = constrain(sideStrideScale, -1.0f, 1.0f);
-            float halfStrideX = 0.5f * state.gait.walkStrideLength * sideStrideScale;
+            // Continuous blend between spin-in-place and car-turn (eliminates the 0.12 cliff twitch!)
+            float absTurn = constrain(fabsf(turnCmd), 0.0f, 1.0f);
+            bool isInnerLeg = (turnCmd > 0.0f && !isLeft) || (turnCmd < 0.0f && isLeft);
+            float carStride  = isInnerLeg ? (fwdCmd * (1.0f - absTurn)) : fwdCmd;
+            float spinStride = isLeft ? (turnCmd * 0.75f) : (-turnCmd * 0.75f);
+            float fwdBlend   = constrain(fabsf(fwdCmd) / 0.22f, 0.0f, 1.0f);
+            float sideStrideScale = constrain(spinStride * (1.0f - fwdBlend) + carStride * fwdBlend, -1.0f, 1.0f);
+            float halfStrideX = 0.5f * state.gait.walkStrideLength * sideStrideScale * state.gaitBlend;
 
             float worldRightSign = isLeft ? -1.0f : 1.0f;
             float ackermannLat = frontSign * turnCmd * fabsf(fwdCmd) * 0.30f;
             float latScale = constrain(strafeCmd + ackermannLat, -1.0f, 1.0f) * worldRightSign;
-            float halfStrideY = 0.5f * (state.gait.walkStrideLength * 0.60f) * latScale;
+            float halfStrideY = 0.5f * (state.gait.walkStrideLength * 0.60f) * latScale * state.gaitBlend;
+
+            // Taper step height smoothly as stick returns to center so legs settle gently instead of stomping & slamming!
+            float magLiftScale = (state.input.stepInPlace || recoveryStepping)
+                                     ? 1.0f
+                                     : constrain((moveMag - 0.04f) / 0.22f, 0.0f, 1.0f);
+            float liftEnvelope = state.gaitBlend * magLiftScale;
 
             float legPhase = fmodf(state.gaitPhase - legStarts[i] + 1.0f, 1.0f);
             float gaitX = 0.0f;
             float gaitY = 0.0f;
             float gaitZ = 0.0f;
 
-            if (legPhase < swingDuty) {
+            if (legPhase < swingDuty && liftEnvelope > 0.02f) {
                 state.legInSwing[i] = true;
                 float s = legPhase / swingDuty;
                 float sHoriz = 0.0f;
@@ -586,19 +641,38 @@ void GaitEngine::update(RobotState &state, float dtSec) {
 
                 gaitX = -halfStrideX + (2.0f * halfStrideX) * sHoriz;
                 gaitY = -halfStrideY + (2.0f * halfStrideY) * sHoriz;
-                float effStepH = constrain(state.gait.walkStepHeight + state.imu.stepBoostMm, 8.0f, 42.0f);
+                float effStepH = constrain(state.gait.walkStepHeight + state.imu.stepBoostMm, 8.0f, 42.0f) * liftEnvelope;
                 gaitZ = effStepH * zArch;
             } else {
                 state.legInSwing[i] = false;
-                float s = (legPhase - swingDuty) / (1.0f - swingDuty);
-                gaitX = halfStrideX - (2.0f * halfStrideX) * s;
-                gaitY = halfStrideY - (2.0f * halfStrideY) * s;
+                float s = (legPhase >= swingDuty)
+                              ? ((legPhase - swingDuty) / (1.0f - swingDuty))
+                              : 0.0f;
+                gaitX = (halfStrideX - (2.0f * halfStrideX) * s) * liftEnvelope;
+                gaitY = (halfStrideY - (2.0f * halfStrideY) * s) * liftEnvelope;
                 gaitZ = 0.0f;
             }
 
+            state.lastGaitX[i] = gaitX;
+            state.lastGaitY[i] = gaitY;
+            state.lastGaitZ[i] = gaitZ;
             legX += gaitX;
             legY += gaitY;
             legZ += gaitZ;
+        } else if (anyGaitResidual) {
+            // Silky soft-landing settle after stick release: smoothly glide every foot directly
+            // from its exact last (gaitX, gaitY, gaitZ) down to (0, 0, 0) with ZERO new steps or snaps!
+            state.legInSwing[i] = false;
+            float decay = expf(-11.0f * dtSec); // Smooth ~200ms settle to neutral stance
+            state.lastGaitX[i] *= decay;
+            state.lastGaitY[i] *= decay;
+            state.lastGaitZ[i] *= decay;
+            if (fabsf(state.lastGaitX[i]) < 0.12f) state.lastGaitX[i] = 0.0f;
+            if (fabsf(state.lastGaitY[i]) < 0.12f) state.lastGaitY[i] = 0.0f;
+            if (fabsf(state.lastGaitZ[i]) < 0.12f) state.lastGaitZ[i] = 0.0f;
+            legX += state.lastGaitX[i];
+            legY += state.lastGaitY[i];
+            legZ += state.lastGaitZ[i];
         } else if (state.input.smoothLift[i] > 0.5f ||
                    fabsf(state.input.smoothFootX[i]) > 0.25f ||
                    fabsf(state.input.smoothFootY[i]) > 0.25f) {

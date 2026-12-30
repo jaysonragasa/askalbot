@@ -12,3 +12,4 @@ __pycache__/
 
 # Local Wi-Fi credentials (copy src/secrets.h.example -> src/secrets.h)
 src/secrets.h
+.askal_fleet_cache.json

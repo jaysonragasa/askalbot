@@ -127,6 +127,7 @@ void ConfigStorage::savePose(const RobotState &state) {
     prefs_.putFloat("imu_roff",  state.imu.rollOffsetDeg);
     prefs_.end();
     poseDirty_ = false;
+    state.screen.saveBlinkStartMs = millis() | 1UL;
 }
 
 void ConfigStorage::saveCalibration(const RobotState &state) {
@@ -147,12 +148,14 @@ void ConfigStorage::saveCalibration(const RobotState &state) {
     }
     prefs_.end();
     calibDirty_ = false;
+    state.screen.saveBlinkStartMs = millis() | 1UL;
 }
 
 void ConfigStorage::saveBinding(const RobotState &state) {
     prefs_.begin(NVS_NAMESPACE, false);
     prefs_.putString("boundCtrl", state.binding.boundControllerId);
     prefs_.end();
+    state.screen.saveBlinkStartMs = millis() | 1UL;
 }
 
 void ConfigStorage::clearAll() {

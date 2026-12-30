@@ -16,6 +16,27 @@ import time
 
 DISCOVERY_PORT = 4210
 PIO_ENV = "esp32-s3-fh4r2-ota"
+FLEET_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".askal_fleet_cache.json")
+
+
+def _load_known_ips():
+    try:
+        with open(FLEET_CACHE_PATH, "r") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [str(ip) for ip in data if ip]
+    except Exception:
+        pass
+    return []
+
+
+def _save_known_ips(ips):
+    try:
+        merged = sorted(set(_load_known_ips()) | set(ips))
+        with open(FLEET_CACHE_PATH, "w") as f:
+            json.dump(merged, f)
+    except Exception:
+        pass
 
 
 def find_pio():
@@ -44,18 +65,25 @@ def discover_bots(timeout_sec=2.0):
         pass
 
     probe = b"ASKAL_DISCOVER"
+    known_ips = _load_known_ips()
     end_t = time.time() + timeout_sec
     last_probe = 0.0
 
     try:
         while time.time() < end_t:
             now = time.time()
-            if now - last_probe >= 0.55:
+            if now - last_probe >= 0.45:
                 last_probe = now
                 try:
                     sock.sendto(probe, ("255.255.255.255", DISCOVERY_PORT))
                 except Exception:
                     pass
+                # Also unicast-probe previously seen robot IPs (far more reliable than Wi-Fi broadcast!)
+                for kip in known_ips:
+                    try:
+                        sock.sendto(probe, (kip, DISCOVERY_PORT))
+                    except Exception:
+                        pass
                 # Also probe local /24 subnet broadcast if detectable
                 try:
                     local_ip = socket.gethostbyname(socket.gethostname())
@@ -90,6 +118,8 @@ def discover_bots(timeout_sec=2.0):
     finally:
         sock.close()
 
+    if found:
+        _save_known_ips(list(found.keys()))
     return [found[ip] for ip in sorted(found.keys(), key=lambda s: [int(x) for x in s.split(".") if x.isdigit()])]
 
 
@@ -137,18 +167,26 @@ def main():
             print("[!] Firmware build failed — aborting OTA.")
             return res.returncode
 
-    # 2. Flash every target using -t nobuild -t upload --upload-port <ip>
+    # 2. Flash every target using -t nobuild -t upload --upload-port <ip> (1 auto-retry on transient port error)
     results = []
     for idx, t in enumerate(targets, 1):
         ip = t["ip"]
         label = t["name"] if t["name"] != ip else ip
-        print(f"\n[*] [{idx}/{len(targets)}] OTA Flashing {label} ({ip})...")
-        res = subprocess.run([
-            pio, "run", "-e", PIO_ENV,
-            "-t", "nobuild", "-t", "upload",
-            "--upload-port", ip,
-        ])
-        ok = (res.returncode == 0)
+        ok = False
+        for attempt in (1, 2):
+            tag = "" if attempt == 1 else " (retry)"
+            print(f"\n[*] [{idx}/{len(targets)}] OTA Flashing {label} ({ip}){tag}...")
+            res = subprocess.run([
+                pio, "run", "-e", PIO_ENV,
+                "-t", "nobuild", "-t", "upload",
+                "--upload-port", ip,
+            ])
+            if res.returncode == 0:
+                ok = True
+                break
+            if attempt == 1:
+                print(f"[!] Transient OTA error on {ip} — retrying once...")
+                time.sleep(1.0)
         results.append((label, ip, ok))
 
     print("\n================ FLEET OTA SUMMARY ================")
